@@ -108,3 +108,28 @@ def power_versions_for(device_type: str) -> tuple[int, ...]:
 # this window is sent, so back-and-forth toggling fires one command, not
 # every intermediate one.
 WRITE_DEBOUNCE_DELAY: Final = 0.4
+
+# --- Sidebar panel ---------------------------------------------------------
+# The panel is a vanilla custom element (no build step, no external deps),
+# registered via panel_custom. HA injects `hass` into the element; the panel
+# reads marstek entities from hass.entities (filtered by platform) and matches
+# them by translation_key so it survives entity renames / language changes.
+PANEL_TITLE: Final = "Marstek"
+PANEL_ICON: Final = "mdi:home-battery"
+# URL path the panel is served at in the frontend (#/marstek-panel).
+PANEL_URL_PATH: Final = "marstek-panel"
+# Name of the custom element; must match customElements.define() in panel.js.
+PANEL_COMPONENT_NAME: Final = "marstek-panel"
+# Static URL under which panel.js / echarts are served. Every browser asset
+# lives in the frontend/ subpackage, so the URL mirrors the real location and
+# the component root stays readable (Python modules + brand/ + translations/).
+STATIC_URL_PATH: Final = "/marstek_static"
+PANEL_JS_URL: Final = f"{STATIC_URL_PATH}/frontend/panel.js"
+ECHARTS_JS_URL: Final = f"{STATIC_URL_PATH}/frontend/echarts.min.js"
+LITEPICKER_JS_URL: Final = f"{STATIC_URL_PATH}/frontend/litepicker.js"
+LITEPICKER_CSS_URL: Final = f"{STATIC_URL_PATH}/frontend/litepicker.css"
+# Device product images (one static directory; files resolved per device type).
+MARSTEK_IMG_URL: Final = f"{STATIC_URL_PATH}/frontend/img"
+# Panel wordmark: served from the brand asset shipped for HACS, so the
+# repository holds a single copy. The URL mirrors the real location.
+MARSTEK_LOGO_URL: Final = f"{STATIC_URL_PATH}/brand/logo@2x.png"
