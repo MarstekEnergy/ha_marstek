@@ -27,6 +27,7 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util.hass_dict import HassKey
 
+from .capability_watch import CapabilityWatch
 from .connection_recovery import ConnectionRecovery
 from .const import (
     CONF_PORT,
@@ -153,6 +154,17 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         # entry reload, and the other keeps it from being scheduled twice.
         self._capability_reload_due = False
         self._capability_reload_started = False
+        # A firmware swapped or rolled back from the Marstek app never presses
+        # Restart; the watch notices the verdict a poll brings back and
+        # re-confirms the version (see capability_watch).
+        self.capability_watch = CapabilityWatch(
+            hass,
+            self.session,
+            config_entry,
+            get_verdicts=lambda: self.unsupported_methods,
+            get_device_info=lambda: self.device_info,
+            on_firmware_change=self._adopt_rechecked_firmware,
+        )
         super().__init__(
             hass,
             _LOGGER,
@@ -406,6 +418,16 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
                 "Could not reload Marstek entry %s after a restart",
                 self.config_entry.entry_id,
             )
+
+    @callback
+    def _adopt_rechecked_firmware(self, device_info: MarstekDeviceInfo) -> None:
+        """Take the firmware a recheck read and rebuild the entity set for it.
+
+        The reload is what makes the entity set match the firmware that is
+        actually running; the watch already rewrote the registry's sw_version.
+        """
+        self.device_info = device_info
+        self._schedule_capability_reload()
 
     def device_time_attributes(self) -> dict[str, Any] | None:
         """Return the clock reading and its timestamp as sensor attributes."""
@@ -719,6 +741,10 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         self.recovery.reset_rediscovery()
         self.recovery.snapshot_reply_stats()
         self.recovery.note_recovery(confirmed=True)
+        # A method that answered on the last poll and is refused now means the
+        # firmware changed without a restart; the watch re-confirms the version
+        # and asks for the reload itself.
+        self.capability_watch.note_poll()
         # A user restart asked for a capability refresh. This poll has just
         # re-asked the optional methods, so rebuild the entity set from the new
         # verdicts (a firmware that gained Sys.GetInfo/Err.Get needs entities
