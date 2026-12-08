@@ -3,10 +3,11 @@
 Lets a user download a snapshot of a configured device from the device page
 (Settings -> Devices & Services -> Marstek device -> Download diagnostics).
 The snapshot pairs the last status the coordinator received with the static
-device info, a polling-health summary and the integration/library versions,
-which is what is needed to reproduce the connection, polling and parsing
-failures the coordinator already handles (silent polls, IP reassignment,
-unsupported device types).
+device info, a polling-health summary, the device-clock reading and the
+integration/library versions, which is what is needed to reproduce the
+connection, polling and parsing failures the coordinator already handles
+(silent polls, IP reassignment, unsupported device types, a clock that cannot
+be read or set).
 
 MarstekDeviceInfo and MarstekDeviceStatus are frozen, slotted dataclasses,
 so they are serialized with dataclasses.asdict before redaction. The status
@@ -19,11 +20,22 @@ The polling summary carries no raw exception text: it exposes only the
 exception's class name and translation key, so a message the coordinator
 templated with the device IP cannot leak. Versions are static metadata and
 never sensitive.
+
+The ``udp`` summary explains a "device is up but silent" report: it names the
+source port the device last answered, the ports tried before it, and how much
+of the automatic rebind budget has been spent. Those are local ephemeral ports
+and timestamps, not identifiers of the device or network.
+
+``connection_health`` records the verdict of the last outage check -- the
+failing layer plus the reply counters that produced it -- and reads the live
+counters as well, so a download taken while the device is silent shows whether
+replies are arriving and being dropped or not arriving at all.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
@@ -70,6 +82,11 @@ TO_REDACT: set[str] = {
 }
 
 
+def _isoformat(value: datetime | None) -> str | None:
+    """Return a datetime as an ISO string, or None when it is unset."""
+    return value.isoformat(timespec="seconds") if value is not None else None
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: MarstekConfigEntry
 ) -> dict[str, Any]:
@@ -98,6 +115,10 @@ async def async_get_config_entry_diagnostics(
     device_info: dict[str, Any] | None = None
     status: dict[str, Any] | None = None
     polling: dict[str, Any] | None = None
+    udp: dict[str, Any] | None = None
+    connection_health: dict[str, Any] | None = None
+    clock: dict[str, Any] | None = None
+    capabilities: dict[str, Any] | None = None
     if coordinator is not None:
         if getattr(coordinator, "device_info", None) is not None:
             device_info = asdict(coordinator.device_info)
@@ -118,6 +139,40 @@ async def async_get_config_entry_diagnostics(
                 last_exc, "translation_key", None
             ),
         }
+        udp = {
+            "source_port": coordinator.source_port,
+            "source_port_history": list(coordinator.source_port_history),
+            "rebind_attempts": coordinator.rebind_attempts,
+            "rebind_total": coordinator.rebind_total,
+            "last_rebind_at": _isoformat(coordinator.last_rebind_at),
+            "last_rebind_reason": coordinator.last_rebind_reason,
+            "next_rebind_at": _isoformat(coordinator.next_rebind_at),
+            "cooldown_until": _isoformat(coordinator.rebind_cooldown_until),
+        }
+        # The outage verdict is computed once, when the device crossed the
+        # unavailability threshold; the counters are read live so a download
+        # taken mid-episode still shows replies arriving (or not).
+        last_check = getattr(coordinator, "connection_health", None)
+        stats_getter = getattr(coordinator, "reply_stats", None)
+        reply_stats = stats_getter() if callable(stats_getter) else None
+        if last_check is not None or reply_stats is not None:
+            connection_health = {
+                "last_check": last_check,
+                "reply_stats": reply_stats,
+            }
+        clock = {
+            "sync_mode": coordinator.time_sync_mode,
+            "time_method_supported": coordinator.time_method_supported,
+            "device_time": (
+                coordinator.device_time.isoformat(timespec="seconds")
+                if coordinator.device_time is not None
+                else None
+            ),
+            "offset_seconds": coordinator.device_time_offset,
+        }
+        capabilities = {
+            "unsupported_methods": sorted(coordinator.unsupported_methods),
+        }
 
     versions: dict[str, Any] = {}
     try:
@@ -137,6 +192,10 @@ async def async_get_config_entry_diagnostics(
         "device_info": device_info,
         "status": status,
         "polling": polling,
+        "udp": udp,
+        "connection_health": connection_health,
+        "clock": clock,
+        "capabilities": capabilities,
         "versions": versions,
     }
 

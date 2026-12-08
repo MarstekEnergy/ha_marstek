@@ -3,13 +3,18 @@
         "abort": {
             "already_configured": "Device is already configured",
             "missing_unique_id": "Device did not provide a stable unique identifier",
+            "reconfigure_successful": "Reconfiguration was successful",
             "unsupported_device": "This Marstek device type is not currently supported"
         },
         "error": {
-            "cannot_connect": "Unable to connect to the device",
-            "device_not_found": "Device not found at the specified IP address",
-            "discovery_failed": "Failed to discover devices. Please check your network connection and try again.",
-            "no_devices_found": "No Marstek devices found on the network. Please ensure your device is powered on and connected to the same network.",
+            "cannot_connect": "Unable to connect to the device. Check the IP address and UDP port, and that no firewall blocks UDP traffic between Home Assistant and the device.",
+            "device_mismatch": "The device at this address is not the one this entry was configured for. Check the IP address and try again.",
+            "timeout": "The device did not answer. Check that it is powered on, connected to the same network as Home Assistant, and listening on UDP port 30000 (or the custom port you entered). Automatic discovery only searches port 30000.",
+            "network_error": "The network request to the device failed. Check the IP address and UDP port, and that no firewall blocks UDP traffic between Home Assistant and the device.",
+            "port_in_use": "Home Assistant could not open a local UDP port for the Marstek integration because that port is already in use. Stop the other process using it (for example a second Home Assistant instance or another add-on) and try again.",
+            "invalid_response": "A UDP reply arrived but it was not a Marstek device response. Check that the IP address belongs to a Marstek device and that its local API is enabled.",
+            "discovery_failed": "Device discovery could not run. Check that Home Assistant has a usable network interface and that UDP broadcast is not blocked.",
+            "no_devices_found": "No Marstek device answered the UDP broadcast on port 30000. Check that the device is powered on and on the same network as Home Assistant. Devices using a custom UDP port are not discovered; add them manually with their IP and port.",
             "unsupported_device": "This Marstek device type is not currently supported"
         },
         "progress": {
@@ -17,6 +22,18 @@
             "title": "Marstek device discovery"
         },
         "step": {
+            "reconfigure": {
+                "data": {
+                    "host": "Host",
+                    "port": "Device UDP port"
+                },
+                "data_description": {
+                    "host": "The address the device has now. After switching between Wi-Fi and Ethernet, look it up in the Marstek app or on your router.",
+                    "port": "The UDP port the device listens on. Default 30000; use 49152-65535 if you configured a custom port."
+                },
+                "description": "Update the address of this Marstek device. The entry, its entities and their history are kept.",
+                "title": "Reconfigure Marstek device"
+            },
             "discover": {
                 "data": {
                     "device": "Select Device"
@@ -64,8 +81,19 @@
             "connected": {
                 "name": "Connected"
             },
+            "ct_state": {
+                "name": "CT state"
+            },
             "discharge_permission": {
                 "name": "Discharge permission"
+            }
+        },
+        "button": {
+            "restart": {
+                "name": "Restart"
+            },
+            "sync_time": {
+                "name": "Sync device time"
             }
         },
         "number": {
@@ -85,17 +113,53 @@
             },
             "power_version": {
                 "name": "Maximum Grid power"
+            },
+            "max_charge_power": {
+                "name": "Maximum charge power"
             }
         },
         "sensor": {
             "phase_a_power": {
                 "name": "CT Phase A power"
             },
+            "ct_input_energy": {
+                "name": "CT input energy"
+            },
+            "ct_output_energy": {
+                "name": "CT output energy"
+            },
+            "ems_version": {
+                "name": "EMS version"
+            },
+            "bms_version": {
+                "name": "BMS version"
+            },
+            "inverter_version": {
+                "name": "Inverter version"
+            },
+            "boot_version": {
+                "name": "Bootloader version"
+            },
+            "ems_error": {
+                "name": "EMS error"
+            },
+            "bms_error": {
+                "name": "BMS error"
+            },
+            "inv_error": {
+                "name": "Inverter error"
+            },
+            "mppt_error": {
+                "name": "MPPT error"
+            },
             "phase_b_power": {
                 "name": "CT Phase B power"
             },
             "battery_power": {
                 "name": "Battery power"
+            },
+            "bat_power": {
+                "name": "Battery power (signed)"
             },
             "battery_rated_capacity": {
                 "name": "Battery rated capacity"
@@ -137,6 +201,9 @@
                     "ups": "UPS"
                 }
             },
+            "device_time_offset": {
+                "name": "Device clock offset"
+            },
             "offgrid_power": {
                 "name": "Off-grid power"
             },
@@ -162,11 +229,29 @@
             "pv_total_power": {
                 "name": "PV total power"
             },
+            "energy_day_charge": {
+              "name": "Daily charge energy"
+            },
+            "energy_day_discharge": {
+              "name": "Daily discharge energy"
+            },
+            "energy_month_charge": {
+              "name": "Monthly charge energy"
+            },
+            "energy_month_discharge": {
+              "name": "Monthly discharge energy"
+            },
+            "energy_total_charge": {
+              "name": "Lifetime charge energy"
+            },
+            "energy_total_discharge": {
+              "name": "Lifetime discharge energy"
+            },
             "total_grid_input_energy": {
-                "name": "Lifetime grid input energy"
+                "name": "Lifetime grid purchase energy"
             },
             "total_grid_output_energy": {
-                "name": "Lifetime grid output energy"
+                "name": "Lifetime grid sell energy"
             },
             "total_load_energy": {
                 "name": "Lifetime load energy"
@@ -198,10 +283,10 @@
     },
     "exceptions": {
         "device_connection_failed": {
-            "message": "Unable to connect to the Marstek device at {host}."
+            "message": "Unable to connect to the Marstek device at {host}:{port}: {reason}."
         },
         "device_update_failed": {
-            "message": "Unable to update the Marstek device at {host}."
+            "message": "Unable to update the Marstek device at {host}: {reason}."
         },
         "missing_stable_id": {
             "message": "The Marstek device at {host} did not provide a stable ID."
@@ -210,7 +295,17 @@
             "message": "The Marstek device type {device_type} is not currently supported."
         },
         "device_identity_mismatch": {
-            "message": "The device at {host} ({actual}) no longer matches the one this entry was set up for ({expected}). Please reconfigure the device."
+            "message": "The device at {host} ({actual}) no longer matches the one this entry was set up for ({expected}). Remove this integration entry and add the device again."
+        }
+    },
+    "issues": {
+        "connection_lost": {
+            "title": "Marstek device at {host} stopped answering",
+            "description": "Home Assistant has not received a complete reply from the Marstek device at `{host}` for {silent_polls} consecutive polls (diagnosis at {checked_at}), so its entities are unavailable.\n\n**Failing layer:** `{layer}`\n\n{summary}\n\n{hint}\n\nReply counters for this outage: {replies}.\n\nThis issue is raised while the outage lasts and is removed automatically when the device answers again."
+        },
+        "rebind_exhausted": {
+            "title": "Marstek device at {host} needs a power cycle",
+            "description": "Home Assistant kept replacing its UDP socket, each time on a new source port, but the Marstek device at `{host}` still did not answer. Its network stack appears to be stuck on the old session ({reason}).\n\nPower-cycle the device (switch it off at the breaker or unplug it) to clear the session. Automatic reconnects stay paused for {cooldown_hours} hours; polling continues every {poll_minutes} minutes and the entities recover on their own once the device answers again.\n\nThis issue is removed automatically when the device answers again."
         }
     },
     "services": {
@@ -225,6 +320,18 @@
         "set_power_version": {
             "name": "Set power version",
             "description": "Set the charge and discharge power version, in watts."
+        },
+        "set_manual_schedule": {
+            "name": "Set manual schedule",
+            "description": "Replace the Manual-mode time schedule. Power is signed: negative charges, positive discharges."
+        },
+        "set_time_sync_mode": {
+            "name": "Set clock sync mode",
+            "description": "Choose when Home Assistant may correct the device clock."
+        },
+        "reconnect": {
+            "name": "Reconnect",
+            "description": "Replace the UDP socket the integration polls through, which gives the device a new source port to answer. Home Assistant does this by itself when a device stops answering; use this to retry immediately, or right after power-cycling the device."
         }
     }
 }

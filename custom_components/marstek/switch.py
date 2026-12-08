@@ -1,19 +1,27 @@
 """Switch platform for Marstek devices."""
 
-from typing import Any, override
+from typing import Any, Final, override
 
 from aiomarstek import MarstekSetError
 from homeassistant.components.switch import (
     SwitchEntity,
     SwitchEntityDescription,
 )
-from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import MarstekConfigEntry, MarstekDataUpdateCoordinator
-from .entity import MarstekAssumedStateEntity, MarstekEntity
+from .entity import MarstekEntity
+
+# The firmware stores the Ble.Adv value as given and Sys.GetInfo reports it
+# back as ``ble_adv_en``, so both ends of the lock share one value. Field
+# testing puts the lock on 0 and advertising on 1: sending 0 stops the
+# broadcast, and the readback reports 0 while the device is locked. The local
+# API's Ble.Adv parameter table says the opposite ("0: enable; 1: disable"),
+# which is the odd line out; if a device ever locks on 1, flip this constant
+# and both ends of the control move together.
+BLE_LOCKED_VALUE: Final = False
 
 
 async def async_setup_entry(
@@ -34,14 +42,12 @@ class MarstekSwitch(MarstekEntity, SwitchEntity):
     entity_description: SwitchEntityDescription
 
 
-class MarstekBluetoothSwitch(MarstekSwitch, MarstekAssumedStateEntity):
+class MarstekBluetoothSwitch(MarstekSwitch):
     """Bluetooth lock switch.
 
     On locks Bluetooth, which stops advertising; off unlocks it and resumes
-    advertising. Ble.Adv's ``enable`` parameter describes advertising, so the
-    lock is its inverse: locked sends ``enable=0`` and unlocked sends
-    ``enable=1``. BLE.GetStatus only reports the connection state, not the
-    lock flag, so the position shown is the last one Home Assistant wrote.
+    advertising. The position is the flag the device reports through
+    ``Sys.GetInfo``, so a change made in the Marstek app shows up here too.
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
@@ -56,19 +62,17 @@ class MarstekBluetoothSwitch(MarstekSwitch, MarstekAssumedStateEntity):
             ),
         )
 
+    @property
     @override
-    def _apply_assumed_value(self, value: Any) -> None:
-        """Show a toggle position."""
-        self._attr_is_on = value
-
-    @override
-    def _async_restore_assumed_state(self, value: str) -> bool | None:
-        """Adopt a restored toggle state, ignoring anything else."""
-        if value not in (STATE_ON, STATE_OFF):
+    def is_on(self) -> bool | None:
+        """Return True when the device reports Bluetooth as locked."""
+        coordinator = self.coordinator
+        value = coordinator.data.get_value(self.entity_description.key)
+        if value is None:
             return None
-        enabled = value == STATE_ON
-        self._attr_is_on = enabled
-        return enabled
+        locked = bool(value) == BLE_LOCKED_VALUE
+        # A lock the device acknowledged leads the reading until it reports back.
+        return bool(coordinator.display_value("bluetooth", locked))
 
     @override
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -83,18 +87,14 @@ class MarstekBluetoothSwitch(MarstekSwitch, MarstekAssumedStateEntity):
     async def _set_lock(self, locked: bool) -> None:
         coordinator = self.coordinator
         try:
-            await self.async_assume_value(
-                locked,
-                lambda: coordinator.async_write(
-                    "bluetooth",
-                    lambda: coordinator.udp_client.set_bluetooth_advertising(
-                        # Ble.Adv's ``enable`` describes advertising, so the
-                        # lock is its inverse: locked sends 0.
-                        coordinator.device_ip,
-                        not locked,
-                        port=coordinator.device_port,
-                    ),
+            await coordinator.async_write(
+                "bluetooth",
+                lambda: coordinator.udp_client.set_bluetooth_advertising(
+                    coordinator.device_ip,
+                    BLE_LOCKED_VALUE if locked else not BLE_LOCKED_VALUE,
+                    port=coordinator.device_port,
                 ),
+                expect=locked,
             )
         except MarstekSetError as err:
             raise HomeAssistantError(
@@ -102,11 +102,11 @@ class MarstekBluetoothSwitch(MarstekSwitch, MarstekAssumedStateEntity):
             ) from err
 
 
-class MarstekLedSwitch(MarstekSwitch, MarstekAssumedStateEntity):
+class MarstekLedSwitch(MarstekSwitch):
     """Front-panel LED switch.
 
-    The local API does not report the current LED state, so the position shown
-    is the last one Home Assistant wrote.
+    The position is ``led_state`` from ``Sys.GetInfo``, so the switch follows
+    the device instead of only remembering the last write.
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
@@ -121,19 +121,16 @@ class MarstekLedSwitch(MarstekSwitch, MarstekAssumedStateEntity):
             ),
         )
 
+    @property
     @override
-    def _apply_assumed_value(self, value: Any) -> None:
-        """Show a toggle position."""
-        self._attr_is_on = value
-
-    @override
-    def _async_restore_assumed_state(self, value: str) -> bool | None:
-        """Adopt a restored toggle state, ignoring anything else."""
-        if value not in (STATE_ON, STATE_OFF):
+    def is_on(self) -> bool | None:
+        """Return True when the device reports the LED as on."""
+        coordinator = self.coordinator
+        value = coordinator.data.get_value(self.entity_description.key)
+        if value is None:
             return None
-        enabled = value == STATE_ON
-        self._attr_is_on = enabled
-        return enabled
+        # A state the device acknowledged leads the reading until it reports back.
+        return bool(coordinator.display_value("led", bool(value)))
 
     @override
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -148,14 +145,12 @@ class MarstekLedSwitch(MarstekSwitch, MarstekAssumedStateEntity):
     async def _set_led(self, on: bool) -> None:
         coordinator = self.coordinator
         try:
-            await self.async_assume_value(
-                on,
-                lambda: coordinator.async_write(
-                    "led",
-                    lambda: coordinator.udp_client.set_led(
-                        coordinator.device_ip, on, port=coordinator.device_port
-                    ),
+            await coordinator.async_write(
+                "led",
+                lambda: coordinator.udp_client.set_led(
+                    coordinator.device_ip, on, port=coordinator.device_port
                 ),
+                expect=on,
             )
         except MarstekSetError as err:
             raise HomeAssistantError(

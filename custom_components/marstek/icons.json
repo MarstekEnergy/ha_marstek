@@ -8,6 +8,11 @@
         "default": "mdi:battery-minus"
       }
     },
+    "button": {
+      "restart": {
+        "default": "mdi:restart"
+      }
+    },
     "number": {
       "dod": {
         "default": "mdi:battery-charging"
@@ -19,11 +24,20 @@
       },
       "power_version": {
         "default": "mdi:flash"
+      },
+      "max_charge_power": {
+        "default": "mdi:battery-charging-high"
       }
     },
     "sensor": {
       "battery_status": {
         "default": "mdi:battery"
+      },
+      "ct_input_energy": {
+        "default": "mdi:transmission-tower-import"
+      },
+      "ct_output_energy": {
+        "default": "mdi:transmission-tower-export"
       },
       "battery_temperature": {
         "default": "mdi:thermometer"

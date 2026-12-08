@@ -40,6 +40,29 @@ set_dod:
           step: 1
           unit_of_measurement: "%"
 
+set_manual_schedule:
+  name: Set manual schedule
+  description: >-
+    Replace the Manual-mode time schedule. Each slot is sent as its own
+    ES.SetMode, which also switches the device to Manual. Power is signed:
+    negative charges, positive discharges. Slots that are not listed keep the
+    values already on the device.
+  target:
+    entity:
+      integration: marstek
+  fields:
+    slots:
+      name: Time slots
+      description: >-
+        One to eight series, plus the spare tim_9 slot which is not counted.
+        time_num is 0-9, start_time/end_time use hh:mm, week_set is a bitmask
+        with bit 0 = Monday (127 = every day), power is in signed watts (100 W
+        minimum; charge is capped by Maximum Charge Power, discharge by Maximum
+        Grid Power), enable is 0/1.
+      required: true
+      selector:
+        object:
+
 set_power_version:
   name: Set power version
   description: Set the charge and discharge power version, in watts.
@@ -59,3 +82,37 @@ set_power_version:
             - "1500"
             - "2200"
             - "2500"
+
+set_time_sync_mode:
+  name: Set clock sync mode
+  description: >-
+    Choose when Home Assistant may correct the device clock. The device has no
+    time zone setting, so only enable a correction when Home Assistant and the
+    device run in the same time zone.
+  target:
+    entity:
+      integration: marstek
+  fields:
+    mode:
+      name: Mode
+      description: >-
+        off never writes the clock; setup corrects a drift over 60 s when the
+        entry loads; daily runs the same check every day at 03:00.
+      required: true
+      selector:
+        select:
+          options:
+            - "off"
+            - "setup"
+            - "daily"
+
+reconnect:
+  name: Reconnect
+  description: >-
+    Replace the UDP socket the integration polls through, which gives the
+    device a new source port to answer. Home Assistant does this by itself when
+    a device stops answering; use this to retry immediately, or right after
+    power-cycling the device. Not limited by the automatic retry budget.
+  target:
+    entity:
+      integration: marstek
