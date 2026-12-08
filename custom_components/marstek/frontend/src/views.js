@@ -279,9 +279,10 @@ export function renderSettingsSection(d, { locked = false, tg = null } = {}) {
   const dis = locked ? " disabled" : "";
 
   // The polled value is rendered as text and the row stays read-only: Work Mode,
-  // Depth of Discharge, Maximum Charge Power and Maximum Grid Power only open a
-  // sheet (the service call belongs to the sheet), so there is no optimistic
-  // state to reconcile and nothing here can drift from what the device reports.
+  // Depth of Discharge, Maximum Charge Power and Maximum Discharge Power only
+  // open a sheet (the service call belongs to the sheet), so there is no
+  // optimistic state to reconcile and nothing here can drift from what the
+  // device reports.
   //
   // A firmware without Sys.GetInfo has nothing to report for the last three, so
   // those rows show NOT_SUPPORTED and are dimmed instead of offering a pick
@@ -323,14 +324,14 @@ export function renderSettingsSection(d, { locked = false, tg = null } = {}) {
   // control exists.
   const pvCur = val(d, "power_version");
   const pvRow = valueRow(
-    "Maximum Grid Power",
+    "Maximum Discharge Power",
     "pv",
     !getInfo ? NOT_SUPPORTED : isBlank(pvCur) ? EMPTY : `${pvCur} W`,
     { action: d.entityIds.power_version ? "pv-pick" : "", gated: !getInfo }
   );
 
   // Maximum charge power is the same kind of select, with the same per-model
-  // list; it sits above the grid figure, matching the Marstek app.
+  // list; it sits above the discharge figure, matching the Marstek app.
   const mcpCur = val(d, "max_charge_power");
   const mcpRow = valueRow(
     "Maximum Charge Power",

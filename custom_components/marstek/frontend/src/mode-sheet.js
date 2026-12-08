@@ -35,7 +35,7 @@ const choice = (mode, active) => {
  * @param {string} opts.current mode the device reports right now
  * @param {Array<object>} [opts.rules] the device's Manual schedule, if known
  * @param {{ chargeMax?: number, dischargeMax?: number }} [opts.limits] power
- *   caps read from the Maximum Charge Power / Maximum Grid Power settings
+ *   caps read from the Maximum Charge Power / Maximum Discharge Power settings
  * @param {(result: { mode: string, rules: Array<object> }) => void} opts.onConfirm
  */
 export function openModeSheet({ root, current, rules = [], limits = {}, onConfirm }) {

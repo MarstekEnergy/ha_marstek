@@ -586,10 +586,10 @@ class MarstekPanel extends HTMLElement {
       el.closest(".mk-row")?.classList.toggle("is-disabled", gated);
     });
 
-    // Work Mode / Depth of Discharge / Maximum Charge Power / Maximum Grid
-    // Power are display-only: rewrite the value text in place instead of
-    // driving an input control. `gated` marks a value this firmware cannot
-    // report, which dims the row and drops the chevron.
+    // Work Mode / Depth of Discharge / Maximum Charge Power / Maximum
+    // Discharge Power are display-only: rewrite the value text in place
+    // instead of driving an input control. `gated` marks a value this
+    // firmware cannot report, which dims the row and drops the chevron.
     const setValue = (sel, text, gated = false) => {
       const el = this.querySelector(sel);
       if (!el) return;
@@ -851,9 +851,9 @@ class MarstekPanel extends HTMLElement {
   }
 
   _wireSettings() {
-    // Work Mode, Depth of Discharge, Maximum Charge Power and Maximum Grid
-    // Power open a sheet; the rows themselves stay read-only, so the service
-    // call is the sheet's, not the row's.
+    // Work Mode, Depth of Discharge, Maximum Charge Power and Maximum
+    // Discharge Power open a sheet; the rows themselves stay read-only, so the
+    // service call is the sheet's, not the row's.
     const modeRow = this.querySelector("[data-mode-pick]");
     if (modeRow) {
       const openSheet = () => {
@@ -874,8 +874,8 @@ class MarstekPanel extends HTMLElement {
         const modeAttrs = (d.attrs && d.attrs.device_mode) || {};
         // A Manual row's power cap is the matching device setting: charging
         // follows Maximum Charge Power (top option 2500 W), discharging
-        // follows Maximum Grid Power (baseline 800 W). Unknown states keep
-        // those defaults rather than disabling the table.
+        // follows Maximum Discharge Power (baseline 800 W). Unknown states
+        // keep those defaults rather than disabling the table.
         const powerCap = (key, fallback) => {
           const watts = num(d, key);
           return watts !== null && watts > 0 ? watts : fallback;
@@ -1019,7 +1019,7 @@ class MarstekPanel extends HTMLElement {
           options: options.map(String),
           current,
           onConfirm: (option) => {
-            runWithToast("Set maximum grid power", () =>
+            runWithToast("Set maximum discharge power", () =>
               this._hass.callService("select", "select_option", { entity_id: eid, option })
             );
           },
@@ -1033,9 +1033,8 @@ class MarstekPanel extends HTMLElement {
       });
     }
 
-    // Maximum charge power is the same select with the same per-model list.
-    // Its sheet skips the grid-tied disclaimer: the cap is a battery setting,
-    // not a grid-connection power limit.
+    // Maximum charge power is the same select with the same per-model list;
+    // only the sheet title differs.
     const mcpRow = this.querySelector("[data-mcp-pick]");
     if (mcpRow) {
       const openCharge = () => {
@@ -1060,7 +1059,6 @@ class MarstekPanel extends HTMLElement {
           options: options.map(String),
           current,
           title: "Maximum Charge Power",
-          disclaimer: false,
           onConfirm: (option) => {
             runWithToast("Set maximum charge power", () =>
               this._hass.callService("select", "select_option", { entity_id: eid, option })

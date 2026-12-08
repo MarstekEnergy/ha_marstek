@@ -2,18 +2,17 @@
  * Warning notices: the "are you sure" step before a write that changes how the
  * unit behaves or takes it offline.
  *
- * Both cards in this file share one shape from the design file — a 442px white
+ * The cards in this file share one shape from the design file — a 442px white
  * card, radius 16, a 32px red warning disc with a white exclamation mark, the
  * heading beside it at 18/600, body copy at 14/20 in #575757, then Cancel +
  * Confirm bottom-right and no close button of its own:
  *
- *   Disclaimer      442x253  (power-version upgrade)
  *   Restart Device? 442x213  (restart)
  *
  * They are separate overlays and separate DOM, from the same builder because
  * only the copy and the callback differ. Like every overlay in the panel they
- * stack on top of whatever is already open (the power picker stays mounted
- * underneath), and they only borrow the shared keyboard/focus plumbing.
+ * stack on top of whatever is already open (the sheet that raised them stays
+ * mounted underneath), and they only borrow the shared keyboard/focus plumbing.
  */
 import {
   FOCUSABLE,
@@ -131,18 +130,6 @@ function openWarningCard({
 }
 
 /**
- * Before a change that the regulator, not the firmware, gets to veto.
- *
- * @param {object} opts
- * @param {HTMLElement} [opts.root]
- * @param {string} opts.text body copy naming what is about to change
- * @param {() => void} opts.onConfirm
- */
-export function openDisclaimer(opts) {
-  return openWarningCard({ ...opts, title: "Disclaimer" });
-}
-
-/**
  * Before restarting the device: it goes offline for about a minute.
  *
  * @param {object} opts
@@ -162,8 +149,8 @@ const METER_TEXT =
 /**
  * Before switching to Self-Consumption on a unit whose meter is not reporting.
  *
- * Kept separate from the restart/disclaimer cards so the copy can name the
- * missing prerequisite; the box itself is the same one.
+ * Kept separate from the restart card so the copy can name the missing
+ * prerequisite; the box itself is the same one.
  *
  * @param {object} opts
  * @param {HTMLElement} [opts.root]
@@ -180,7 +167,9 @@ export function openMeterNotice(opts) {
 
 const UNSUPPORTED_TEXT =
   "This firmware version does not support this setting, so it cannot be " +
-  "changed from the panel.";
+  "changed from the panel. Update the device firmware in the Marstek app, " +
+  "then click the Restart button in the Device Restart row so Home Assistant " +
+  "re-checks what the new firmware supports.";
 
 /**
  * Explain that a settings sheet is unavailable on this firmware.
@@ -189,6 +178,11 @@ const UNSUPPORTED_TEXT =
  * The sheet behind it would start from data the firmware never reports (the
  * Manual schedule and the DOD / power-version readings all come from
  * Sys.GetInfo), so opening it would offer a write with no readback.
+ *
+ * Point at the firmware update because that is the only way out: the Restart
+ * button in the Device Restart row re-probes the device's capabilities and
+ * reloads the entry, so the row comes back once the new firmware answers the
+ * method.
  *
  * @param {object} [opts]
  * @param {HTMLElement} [opts.root]

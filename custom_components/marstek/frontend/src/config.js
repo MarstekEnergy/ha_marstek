@@ -64,7 +64,7 @@ export const FIELDS = {
   inverter_version: { label: "Inverter", unit: "" },
   boot_version: { label: "Bootloader", unit: "" },
   dod: { label: "Discharge Depth", unit: "%" },
-  power_version: { label: "Maximum Grid Power", unit: "W" },
+  power_version: { label: "Maximum Discharge Power", unit: "W" },
   max_charge_power: { label: "Maximum Charge Power", unit: "W" },
   bluetooth_advertising: { label: "Bluetooth lock", unit: "" },
   led: { label: "Front-panel LED", unit: "" },

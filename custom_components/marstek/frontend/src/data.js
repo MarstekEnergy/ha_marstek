@@ -259,19 +259,61 @@ export function splitByStatus(powerPts, statusPts) {
   return { charge, discharge };
 }
 
+/** True when a recorder state string holds a numeric reading. */
+const isNumericState = (s) => s != null && s !== "" && Number.isFinite(Number(s));
+
 /**
- * Signed battery power history from bat_power, or [] when the entity is
- * missing, still unknown, or has no rows in the window.
+ * Share of a window in which the state timeline was numeric.
+ *
+ * The recorder only writes a row on a change, so each state holds until the
+ * next one; a plain row count says nothing about how much of the window an
+ * entity actually reported in. This walks the timeline and sums the stretches
+ * that carry a number, so a sensor that was unavailable for part of the window
+ * (or added halfway through it) is recognised as incomplete instead of being
+ * read as "0 W for the rest".
+ */
+function numericCoverage(rows, startMs, endMs) {
+  const span = endMs - startMs;
+  if (span <= 0) return 0;
+  let covered = 0;
+  let cursor = startMs;
+  let live = false;
+  for (const row of rows) {
+    const t = Math.min(Math.max(row.t, startMs), endMs);
+    if (t > cursor && live) covered += t - cursor;
+    if (t >= cursor) {
+      cursor = t;
+      live = isNumericState(row.s);
+    }
+  }
+  if (live) covered += endMs - cursor;
+  return covered / span;
+}
+
+/**
+ * Signed battery power history from bat_power, or [] when the signed reading
+ * cannot be trusted for the window.
  *
  * bat_power is the only reading that carries the battery-side direction
  * (positive = charging); battery_power is an unsigned magnitude and needs the
  * battery_status timeline to be split. Older libraries do not expose bat_power,
  * so every caller keeps that pair as its fallback.
+ *
+ * Some firmware publishes bat_power only intermittently, and a sensor that was
+ * added or came back mid-window holds no rows for the energy before that.
+ * Integrating such a fragment gives a plausible-looking but far too small
+ * total (a real ~0.7 kWh discharge reading 0.03 kWh), so the series is only
+ * used when it covers the window. The caller's battery_power + status
+ * fallback has the full history in that case.
  */
 export async function batterySignedHistory(hass, d, startMs, endMs) {
   const eid = d.entityIds.bat_power;
   if (!eid) return [];
-  return fetchHistory(hass, eid, startMs, endMs);
+  const rows = await fetchStateHistory(hass, eid, startMs, endMs);
+  if (numericCoverage(rows, startMs, endMs) < 0.9) return [];
+  return rows
+    .map((p) => ({ t: p.t, v: Number(p.s) }))
+    .filter((p) => Number.isFinite(p.v));
 }
 
 /**
@@ -286,8 +328,9 @@ export function signedBattery(charge, discharge) {
 /**
  * Battery charge / discharge energy (Wh) over a window.
  *
- * The signed bat_power history is integrated directly when it exists; older
- * devices/libraries fall back to the battery_power magnitude split by the
+ * The signed bat_power history is integrated directly when it covers the
+ * window; devices/libraries without it (or with a timeline that was only
+ * partly available) fall back to the battery_power magnitude split by the
  * battery_status timeline.
  *
  * `incomplete` is true when the recorder's raw history does not cover the

@@ -7,9 +7,9 @@
  * style inlined. Warning notices (notice.js) share the plumbing below.
  *
  * Dialogs stack: the overlays are pushed onto a module-level stack, so a card
- * that opens another card (the power-version picker raising the Disclaimer
- * notice) keeps the first one mounted underneath, and only the topmost reacts
- * to Escape, Tab and focus.
+ * that opens another card (the mode sheet raising the meter notice) keeps the
+ * first one mounted underneath, and only the topmost reacts to Escape, Tab and
+ * focus.
  */
 import { esc } from "./util.js";
 
