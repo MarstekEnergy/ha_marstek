@@ -51,8 +51,6 @@ from custom_components.marstek.const import (
     SELECTABLE_MODE_OPTIONS,
 )
 from custom_components.marstek.coordinator import (
-    PENDING_VALUE_TIMEOUT,
-    READBACK_RETRY_DELAYS,
     SCAN_INTERVAL,
     MarstekDataUpdateCoordinator,
 )
@@ -63,6 +61,10 @@ from custom_components.marstek.select import (
     MarstekPowerVersionSelect,
 )
 from custom_components.marstek.switch import MarstekBluetoothSwitch, MarstekLedSwitch
+from custom_components.marstek.write_pipeline import (
+    PENDING_VALUE_TIMEOUT,
+    READBACK_RETRY_DELAYS,
+)
 
 COMPONENT_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "marstek"
 DEVICE_IP = "192.168.1.50"
@@ -402,19 +404,19 @@ async def test_display_value_leads_with_the_acknowledged_value(coordinator) -> N
     a service call behave the same way: the acknowledged value shows while the
     readback lags, and the reading wins as soon as the two agree.
     """
-    coordinator._pending_values["dod"] = (55.0, monotonic() + 30)
+    coordinator.write_pipeline._pending_values["dod"] = (55.0, monotonic() + 30)
 
     # The readback still reports the old depth.
     assert coordinator.display_value("dod", 40.0) == 55.0
 
     # The readback lands: pending steps aside and is dropped for good.
     assert coordinator.display_value("dod", 55.0) == 55.0
-    assert "dod" not in coordinator._pending_values
+    assert "dod" not in coordinator.write_pipeline._pending_values
 
     # A device that never publishes the value cannot leave it on screen.
-    coordinator._pending_values["dod"] = (55.0, monotonic() - 1)
+    coordinator.write_pipeline._pending_values["dod"] = (55.0, monotonic() - 1)
     assert coordinator.display_value("dod", 40.0) == 40.0
-    assert "dod" not in coordinator._pending_values
+    assert "dod" not in coordinator.write_pipeline._pending_values
 
 
 async def test_number_renders_the_acknowledged_depth(
@@ -422,7 +424,7 @@ async def test_number_renders_the_acknowledged_depth(
 ) -> None:
     """The DoD number shows the acknowledged depth, not only the reading."""
     coordinator.data.get_value = lambda _key: 40
-    coordinator._pending_values["dod"] = (55.0, monotonic() + 30)
+    coordinator.write_pipeline._pending_values["dod"] = (55.0, monotonic() + 30)
 
     entity = MarstekDODNumber(coordinator)
     entity.hass = hass
@@ -545,7 +547,7 @@ async def test_failed_platform_unload_keeps_the_coordinator_alive(
     coordinator.async_shutdown.assert_not_awaited()
     # The entities stayed loaded: polling may continue and controls still queue.
     assert coordinator._shutdown_requested is False
-    assert coordinator._write_queue._closed is False
+    assert coordinator.write_pipeline._queue._closed is False
 
 
 async def test_successful_unload_shuts_the_coordinator_down(
@@ -576,14 +578,17 @@ async def test_mode_sensor_shows_the_acknowledged_mode(coordinator) -> None:
     )
     sensor = sensor_platform.MarstekSensor(coordinator, description)
     coordinator.data.get_value = lambda _key: "auto"
-    coordinator._pending_values["device_mode"] = ("ups", monotonic() + 30)
+    coordinator.write_pipeline._pending_values["device_mode"] = (
+        "ups",
+        monotonic() + 30,
+    )
 
     assert sensor.native_value == "ups"
 
     # The device reports the mode the command asked for: the reading stays.
     coordinator.data.get_value = lambda _key: "ups"
     assert sensor.native_value == "ups"
-    assert "device_mode" not in coordinator._pending_values
+    assert "device_mode" not in coordinator.write_pipeline._pending_values
 
 
 def test_readback_schedule_outlasts_a_mode_switch() -> None:
@@ -600,59 +605,64 @@ def test_readback_schedule_outlasts_a_mode_switch() -> None:
 
 def test_readback_giving_up_drops_the_pending_value(coordinator) -> None:
     """A device that never publishes the new value does not keep it on screen."""
-    coordinator._readback_key = "device_mode"
-    coordinator._readback_attempts = len(READBACK_RETRY_DELAYS)
-    coordinator._pending_values["device_mode"] = ("ups", monotonic() + 60)
+    coordinator.write_pipeline._readback_key = "device_mode"
+    coordinator.write_pipeline._readback_attempts = len(READBACK_RETRY_DELAYS)
+    coordinator.write_pipeline._pending_values["device_mode"] = (
+        "ups",
+        monotonic() + 60,
+    )
 
-    coordinator._schedule_readback_retry()
+    coordinator.write_pipeline.schedule_readback_retry()
 
-    assert "device_mode" not in coordinator._pending_values
+    assert "device_mode" not in coordinator.write_pipeline._pending_values
 
 
 def test_readback_stale_check_compares_the_pre_write_value(coordinator) -> None:
     """Staleness is defined against what the control reported before the write."""
-    coordinator._readback_key = "dod"
-    coordinator._readback_before = 40.0
+    coordinator.write_pipeline._readback_key = "dod"
+    coordinator.write_pipeline._readback_before = 40.0
     reported = SimpleNamespace(get_value=lambda _key: 40.0)
 
-    assert coordinator._readback_still_stale(reported) is True
+    assert coordinator.write_pipeline.readback_still_stale(reported) is True
 
     reported.get_value = lambda _key: 55.0
-    assert coordinator._readback_still_stale(reported) is False
+    assert coordinator.write_pipeline.readback_still_stale(reported) is False
 
     # A status the key cannot be read from must not look stale forever.
     reported.get_value = MagicMock(side_effect=KeyError("dod"))
-    assert coordinator._readback_still_stale(reported) is False
+    assert coordinator.write_pipeline.readback_still_stale(reported) is False
 
-    coordinator._readback_key = None
-    assert coordinator._readback_still_stale(reported) is False
+    coordinator.write_pipeline._readback_key = None
+    assert coordinator.write_pipeline.readback_still_stale(reported) is False
 
 
 def test_readback_retry_schedules_the_next_delay(coordinator) -> None:
     """Each attempt spends the next delay and keeps the extras group forced."""
-    coordinator._readback_key = "dod"
-    coordinator._readback_attempts = 0
-    coordinator._force_extras = False
-    coordinator._async_read_back = MagicMock()
+    coordinator.write_pipeline._readback_key = "dod"
+    coordinator.write_pipeline._readback_attempts = 0
+    coordinator.write_pipeline.force_extras = False
+    coordinator.write_pipeline._async_read_back = MagicMock()
     coordinator.config_entry.async_create_background_task = MagicMock()
 
-    coordinator._schedule_readback_retry()
+    coordinator.write_pipeline.schedule_readback_retry()
 
-    assert coordinator._readback_attempts == 1
-    assert coordinator._force_extras is True
-    coordinator._async_read_back.assert_called_once_with(READBACK_RETRY_DELAYS[0])
+    assert coordinator.write_pipeline._readback_attempts == 1
+    assert coordinator.write_pipeline.force_extras is True
+    coordinator.write_pipeline._async_read_back.assert_called_once_with(
+        READBACK_RETRY_DELAYS[0]
+    )
     task_name = coordinator.config_entry.async_create_background_task.call_args.args[2]
     assert task_name == f"Marstek readback retry {DEVICE_IP}"
 
 
 def test_readback_retry_without_a_pending_write_is_a_noop(coordinator) -> None:
     """A poll that answers nothing must not schedule a readback by itself."""
-    coordinator._readback_key = None
+    coordinator.write_pipeline._readback_key = None
     coordinator.config_entry.async_create_background_task = MagicMock()
 
-    coordinator._schedule_readback_retry()
+    coordinator.write_pipeline.schedule_readback_retry()
 
-    assert coordinator._readback_attempts == 0
+    assert coordinator.write_pipeline._readback_attempts == 0
     coordinator.config_entry.async_create_background_task.assert_not_called()
 
 
@@ -663,15 +673,15 @@ async def test_poll_with_the_old_value_keeps_the_readback_alive(coordinator) -> 
     )
     coordinator.udp_client.get_device_status = AsyncMock(return_value=status)
     coordinator.udp_client.unsupported_methods = lambda _ip: frozenset()
-    coordinator._readback_key = "dod"
-    coordinator._readback_before = 40
-    coordinator._schedule_readback_retry = MagicMock()
+    coordinator.write_pipeline._readback_key = "dod"
+    coordinator.write_pipeline._readback_before = 40
+    coordinator.write_pipeline.schedule_readback_retry = MagicMock()
 
     data = await coordinator._async_update_data()
 
     assert data is status
-    coordinator._schedule_readback_retry.assert_called_once_with()
-    assert coordinator._readback_key == "dod"
+    coordinator.write_pipeline.schedule_readback_retry.assert_called_once_with()
+    assert coordinator.write_pipeline._readback_key == "dod"
 
 
 async def test_poll_that_lands_the_new_value_clears_the_readback(coordinator) -> None:
@@ -681,15 +691,15 @@ async def test_poll_that_lands_the_new_value_clears_the_readback(coordinator) ->
     )
     coordinator.udp_client.get_device_status = AsyncMock(return_value=status)
     coordinator.udp_client.unsupported_methods = lambda _ip: frozenset()
-    coordinator._readback_key = "dod"
-    coordinator._readback_before = 40
-    coordinator._force_extras = True
+    coordinator.write_pipeline._readback_key = "dod"
+    coordinator.write_pipeline._readback_before = 40
+    coordinator.write_pipeline.force_extras = True
 
     data = await coordinator._async_update_data()
 
     assert data is status
-    assert coordinator._readback_key is None
-    assert coordinator._force_extras is False
+    assert coordinator.write_pipeline._readback_key is None
+    assert coordinator.write_pipeline.force_extras is False
 
 
 async def test_poll_reports_a_network_error(coordinator) -> None:

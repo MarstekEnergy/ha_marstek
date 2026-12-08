@@ -78,7 +78,7 @@ async def test_a_restart_write_requests_the_refresh(coordinator) -> None:
 
     coordinator.udp_client.clear_unsupported_methods.assert_called_once_with(DEVICE_IP)
     assert coordinator.time_method_supported is None
-    assert coordinator._force_extras is True
+    assert coordinator.write_pipeline.force_extras is True
     assert coordinator._capability_reload_due is True
 
 

@@ -162,7 +162,7 @@ async def test_manual_is_sent_without_a_schedule(hass: HomeAssistant) -> None:
     async def _noop() -> None:
         """A refresh that does nothing: the write is what this test checks."""
 
-    entity.coordinator._write_queue = DebouncedWriteQueue(0, _noop)
+    entity.coordinator.write_pipeline._queue = DebouncedWriteQueue(0, _noop)
     entity.coordinator.udp_client.set_manual_mode = AsyncMock()
 
     await entity.async_select_option("manual")
@@ -185,7 +185,7 @@ async def test_auto_goes_through_the_client_library(hass: HomeAssistant) -> None
     async def _noop() -> None:
         """A refresh that does nothing."""
 
-    entity.coordinator._write_queue = DebouncedWriteQueue(0, _noop)
+    entity.coordinator.write_pipeline._queue = DebouncedWriteQueue(0, _noop)
 
     await entity.async_select_option("auto")
 
@@ -204,7 +204,7 @@ async def test_ups_goes_through_the_client_library(hass: HomeAssistant) -> None:
     async def _noop() -> None:
         """A refresh that does nothing."""
 
-    entity.coordinator._write_queue = DebouncedWriteQueue(0, _noop)
+    entity.coordinator.write_pipeline._queue = DebouncedWriteQueue(0, _noop)
 
     await entity.async_select_option("ups")
 

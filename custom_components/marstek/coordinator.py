@@ -6,7 +6,6 @@ import asyncio
 import logging
 from collections.abc import Callable, Coroutine, Iterable
 from datetime import UTC, datetime, timedelta
-from time import monotonic
 from typing import Any, Final, override
 
 from aiomarstek import (
@@ -18,7 +17,6 @@ from aiomarstek import (
     MarstekDeviceStatus,
     MarstekManualSlot,
     MarstekNoResponse,
-    MarstekStatusValue,
     MarstekUDPClient,
     normalize_ip_address,
 )
@@ -37,7 +35,6 @@ from .const import (
     DOMAIN,
     SCAN_INTERVAL,
     TIME_SYNC_OFF,
-    WRITE_DEBOUNCE_DELAY,
 )
 from .helpers import (
     MarstekUDPClientManager,
@@ -46,7 +43,7 @@ from .helpers import (
 from .service_schema import is_tombstone, slot_key
 from .session import DeviceSession
 from .time_sync import DeviceClock
-from .write_queue import DebouncedWriteQueue
+from .write_pipeline import WritePipeline
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,27 +58,6 @@ MANUAL_SCHEDULE_STORE_VERSION = 1
 # one raises UpdateFailed so a real outage surfaces.
 MAX_SILENT_POLLS = 3
 
-# A write is acknowledged before the firmware persists it, and the readback that
-# follows the command can also land in the device's quiet gap and come back
-# empty. Either way the control would keep the old value until the extras group
-# came round again (EXTRAS_INTERVAL polls, minutes away), so the readback is
-# retried with these gaps and the extras group stays forced in between. The
-# list is the schedule itself: ~32 s of coverage, after which the regular 30 s
-# poll owns the value again. A work-mode switch reports the new mode only after
-# the unit finishes the transition (measured at ~30 s on a Venus E), so the
-# schedule has to reach past that rather than stop while the mode is still old.
-READBACK_RETRY_DELAYS = (1.0, 2.0, 3.0, 5.0, 8.0, 13.0)
-
-# How long a value the device acknowledged is shown while the readback catches
-# up. Past this the controls show the reading again, so a firmware that accepts
-# a command and keeps the old setting cannot leave a wrong value on screen.
-# It covers the whole retry schedule plus one regular poll, so a slow device is
-# never shown as its old value in the gap between the last retry and the next
-# poll. When the retries run out early (see _schedule_readback_retry) the
-# pending value is dropped straight away instead of waiting for this.
-PENDING_VALUE_TIMEOUT: Final = (
-    sum(READBACK_RETRY_DELAYS) + SCAN_INTERVAL.total_seconds()
-)
 
 # After a user restart, wait this long past the first successful poll before
 # reloading the entry: the reload rebuilds the entity set from the verdicts the
@@ -211,27 +187,18 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             get_update_interval=lambda: self.update_interval,
         )
         self._silent_polls = 0
-        # All writes go through one debounce queue; see write_queue for the
-        # coalescing, ordering and cancellation rules.
-        self._write_queue = DebouncedWriteQueue(
-            WRITE_DEBOUNCE_DELAY, self._async_read_back
+        # The write path owns the debounce queue, the post-write readback
+        # retries and the value a control shows while that readback catches up.
+        # The pipeline reads the cached reading and asks for a refresh through
+        # these callbacks instead of reaching back into the coordinator.
+        self.write_pipeline = WritePipeline(
+            hass,
+            self.session,
+            config_entry,
+            get_data=lambda: self.data,
+            on_refresh=self.async_refresh,
+            on_update=self.async_update_listeners,
         )
-        # The controls (DOD, LED, Bluetooth lock, power version) report the
-        # value the device holds, and Sys.GetInfo is only polled every
-        # EXTRAS_INTERVAL polls, so the refresh that follows a confirmed write
-        # runs the extras group early. Otherwise a control would keep showing
-        # the old value for minutes after it was changed.
-        self._force_extras = False
-        # Post-write readback bookkeeping: which control was just written, what
-        # it reported before the command, and how many re-reads have been spent
-        # waiting for the device to report the new value (see READBACK_RETRY_DELAYS).
-        self._readback_key: str | None = None
-        self._readback_before: MarstekStatusValue | None = None
-        self._readback_attempts = 0
-        # Values the device acknowledged but has not reported back yet, keyed by
-        # the same control key the write queue uses: (value, expiry). Read by
-        # the entities through :meth:`display_value`.
-        self._pending_values: dict[str, tuple[Any, float]] = {}
         # Last Manual schedule the device reported (or the panel wrote). Kept
         # on disk because GetMode only includes manual_cfg in Manual mode, so
         # otherwise the panel loses the table on every restart and shows an
@@ -366,14 +333,10 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         controls: the panel reopens before the readback lands, so it must see
         what was written rather than the previous table.
         """
-        pending = self._pending_values.get("manual_slots")
+        pending = self.write_pipeline.pending_value("manual_slots")
         if pending is None:
             return None
-        expected, expires = pending
-        if monotonic() >= expires:
-            del self._pending_values["manual_slots"]
-            return None
-        return tuple(expected)
+        return tuple(pending)
 
     @property
     def manual_slots(self) -> tuple[MarstekManualSlot, ...] | None:
@@ -488,7 +451,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         self._forget_capability_verdicts()
         # The write's own refresh usually dies in the reboot; force the extras
         # group so the first poll that answers re-queries Sys.GetInfo/Err.Get.
-        self._force_extras = True
+        self.write_pipeline.force_extras = True
         self._capability_reload_due = True
 
     def _forget_capability_verdicts(self) -> None:
@@ -812,7 +775,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         # until the extras counter comes round, which is up to EXTRAS_INTERVAL
         # polls (~2.5 minutes at the 30 s scan interval). The library resets its
         # counter after a forced round, so the regular cadence resumes intact.
-        force_extras = self._force_extras or previous is None
+        force_extras = self.write_pipeline.force_extras or previous is None
 
         try:
             async with self.session.locked():
@@ -900,7 +863,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             # A readback can be the poll that lands in the device's quiet gap
             # right after the command; retry it instead of waiting a full
             # interval for the next scheduled poll.
-            self._schedule_readback_retry()
+            self.write_pipeline.schedule_readback_retry()
             return previous
         except (TimeoutError, OSError, TypeError) as err:
             raise UpdateFailed(
@@ -930,77 +893,12 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         # the forced extras group: while the written control still reports the
         # value it had before the command, the device has not published the
         # change yet, so keep asking instead of waiting for the extras cadence.
-        if self._readback_still_stale(data):
-            self._schedule_readback_retry()
+        if self.write_pipeline.readback_still_stale(data):
+            self.write_pipeline.schedule_readback_retry()
             return data
 
-        self._readback_key = None
-        self._force_extras = False
+        self.write_pipeline.clear_readback()
         return data
-
-    def _schedule_readback_retry(self) -> None:
-        """Re-read the device while a written control has not caught up.
-
-        Used both when the readback answered with the pre-write value and when
-        it answered with nothing at all. Each attempt keeps the extras group
-        forced, so the retry is a ``Sys.GetInfo`` round and not a plain poll.
-        Returns after the schedule is spent, handing the value back to the
-        regular poll rather than polling forever.
-        """
-        if self._readback_key is None:
-            return
-        if self._readback_attempts >= len(READBACK_RETRY_DELAYS):
-            _LOGGER.debug(
-                "Device %s never published the new %s after %d re-reads; "
-                "falling back to the regular poll",
-                self.device_ip,
-                self._readback_key,
-                len(READBACK_RETRY_DELAYS),
-            )
-            # The device has had the whole schedule and still reports its old
-            # value, so it is not going to adopt the command: drop the pending
-            # value now rather than leave it on screen until PENDING_VALUE_TIMEOUT.
-            self._pending_values.pop(self._readback_key, None)
-            self._readback_key = None
-            self._force_extras = False
-            return
-        delay = READBACK_RETRY_DELAYS[self._readback_attempts]
-        self._readback_attempts += 1
-        self._force_extras = True
-        _LOGGER.debug(
-            "Device %s still reports the old %s after a write; re-reading in %.1fs (%d/%d)",
-            self.device_ip,
-            self._readback_key,
-            delay,
-            self._readback_attempts,
-            len(READBACK_RETRY_DELAYS),
-        )
-        self.config_entry.async_create_background_task(
-            self.hass,
-            self._async_read_back(delay),
-            f"Marstek readback retry {self.device_ip}",
-        )
-
-    def _control_value(self, key: str) -> Any:
-        """What a control currently reports, or None when it is not in the data."""
-        # Home Assistant declares ``data: _DataT`` and only widens it at
-        # runtime (``None`` until the first poll answers), so mypy believes the
-        # return below cannot happen.
-        if self.data is None:
-            return None  # type: ignore[unreachable]
-        try:
-            return self.data.get_value(key)
-        except Exception:  # noqa: BLE001 - keys the status does not carry
-            return None
-
-    def _readback_still_stale(self, data: MarstekDeviceStatus) -> bool:
-        """True while the control a write just changed has not moved yet."""
-        if self._readback_key is None or self._readback_before is None:
-            return False
-        try:
-            return data.get_value(self._readback_key) == self._readback_before
-        except Exception:  # noqa: BLE001 - nothing to compare against
-            return False
 
     async def async_write(
         self,
@@ -1011,94 +909,20 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
     ) -> bool:
         """Queue a write on this device's debounce queue.
 
-        ``key`` identifies the *device state* being changed, not the entity:
-        controls that write the same state share one key so the latest request
-        wins, and unrelated controls keep separate keys so one is never
-        coalesced away behind another. Ordering, coalescing and cancellation
-        are the queue's (see :mod:`.write_queue`); one refresh follows each
-        executed write.
-
-        The command is held back until :data:`DEVICE_QUIET_GAP` has passed
-        since the device last answered, and the poll round is kept out while it
-        is sent. Without that the write could leave the moment a poll's last
-        reply landed -- exactly where the device drops a request silently.
-
-        The refresh that follows a write runs the slow extras group, so the
-        value the device now reports reaches the entities that display it.
-        The flag is set inside the action: the queue refreshes as soon as the
-        action returns, so setting it afterwards would be too late.
-
-        ``expect`` is the value the control should show from now on, in the
-        entity's own units (a depth, an option string, a switch position). It is
-        only honoured once the device has acknowledged the command, and it is
-        what makes a control move immediately instead of waiting for the
-        readback -- see :meth:`display_value`.
-
-        Returns ``True`` when this action ran on the device, ``False`` when a
-        later same-key write superseded it.
+        See :meth:`.write_pipeline.WritePipeline.async_write` for the ordering,
+        quiet-gap and pending-value rules; the pipeline owns the queue and the
+        readback, so the coordinator only forwards the call.
         """
-
-        async def write_and_read_back() -> None:
-            async with self.session.locked():
-                # The gap and the command are one critical section: a poll that
-                # ends mid-wait would otherwise reset the clock and the write
-                # would leave right after its last reply, inside the device's
-                # quiet gap, where it is dropped without an error.
-                before = self._control_value(key)
-                await self.session.request(action)
-            self._readback_key = key
-            self._readback_before = before
-            self._readback_attempts = 0
-            self._force_extras = True
-
-        wrote = await self._write_queue.async_write(key, write_and_read_back)
-        if wrote and expect is not None:
-            self._pending_values[key] = (expect, monotonic() + PENDING_VALUE_TIMEOUT)
-            # Redraw the controls now: the entities read display_value() while
-            # HA writes their state, so this is what puts the acknowledged value
-            # on screen before the readback arrives.
-            self.async_update_listeners()
-        return wrote
+        return await self.write_pipeline.async_write(key, action, expect=expect)
 
     def display_value(self, key: str, reported: Any) -> Any:
         """The value a control should show for ``key``: pending, else reported.
 
-        A write the device acknowledged leads the reading until the two agree or
-        :data:`PENDING_VALUE_TIMEOUT` runs out. Every control goes through this,
-        so an entity click and a service call behave the same way, and the value
-        always falls back to what the device actually holds.
+        See :meth:`.write_pipeline.WritePipeline.display_value`: a value the
+        device acknowledged leads the reading until the two agree or the
+        pending window expires.
         """
-        pending = self._pending_values.get(key)
-        if pending is None:
-            return reported
-        expected, expires = pending
-        if reported == expected or monotonic() >= expires:
-            del self._pending_values[key]
-            return reported
-        return expected
-
-    async def _async_read_back(self, delay: float = 0.0) -> None:
-        """Poll once after a write so the controls show the new device value.
-
-        Scheduled as a background task rather than awaited: the readback needs
-        a full poll round trip, and a service call should not wait for that.
-        Tying the task to the config entry means an unload cancels it instead
-        of leaving a poll running against a removed device. The forced extras
-        group makes the poll include ``Sys.GetInfo``, which is otherwise only
-        read every ``EXTRAS_INTERVAL`` polls.
-
-        ``delay`` spaces out the retries a device needs when it publishes a new
-        value a moment after acknowledging the command.
-        """
-
-        async def refresh() -> None:
-            if delay:
-                await asyncio.sleep(delay)
-            await self.async_refresh()
-
-        self.config_entry.async_create_background_task(
-            self.hass, refresh(), f"Marstek readback {self.device_ip}"
-        )
+        return self.write_pipeline.display_value(key, reported)
 
     @override
     async def async_shutdown(self) -> None:
@@ -1111,7 +935,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         poll the device after the entry unloaded.
         """
         await self.clock.async_stop()
-        await self._write_queue.async_shutdown()
+        await self.write_pipeline.async_shutdown()
         await super().async_shutdown()
 
 

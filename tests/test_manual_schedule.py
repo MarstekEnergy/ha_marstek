@@ -165,13 +165,13 @@ def test_pending_schedule_leads_and_then_expires(coordinator) -> None:
     pending = _slot(time_num=1, start="06:00", end="07:00")
     coordinator._manual_cache = (cached,)
 
-    coordinator._pending_values["manual_slots"] = ((pending,), monotonic() + 30)
+    coordinator.write_pipeline._pending_values["manual_slots"] = ((pending,), monotonic() + 30)
     assert coordinator.manual_slots == (pending,)
     assert coordinator.manual_schedule_source == "pending"
 
-    coordinator._pending_values["manual_slots"] = ((pending,), monotonic() - 1)
+    coordinator.write_pipeline._pending_values["manual_slots"] = ((pending,), monotonic() - 1)
     assert coordinator.manual_slots == (cached,)
-    assert "manual_slots" not in coordinator._pending_values
+    assert "manual_slots" not in coordinator.write_pipeline._pending_values
 
 
 def test_source_names_pending_device_and_cache(coordinator) -> None:

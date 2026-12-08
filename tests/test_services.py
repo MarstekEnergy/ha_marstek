@@ -89,7 +89,7 @@ async def _loaded_entry(
     coordinator.device_info = MagicMock(device_type="Venus E")
     # Short debounce and an inert post-write refresh keep the test fast and
     # leave no timer behind.
-    coordinator._write_queue = DebouncedWriteQueue(0.01, _noop_refresh)
+    coordinator.write_pipeline._queue = DebouncedWriteQueue(0.01, _noop_refresh)
     entry.runtime_data = coordinator
     return entry, coordinator
 
