@@ -694,7 +694,7 @@ async def test_setup_recovers_a_moved_device(
     """A stale address on restart is replaced before setup fails."""
     monkeypatch.setattr("custom_components.marstek.helpers.DEVICE_INFO_ATTEMPTS", 1)
     # The clock timers would otherwise outlive the test.
-    coordinator._async_setup_time_sync = AsyncMock()
+    coordinator.clock.async_setup = AsyncMock()
     device_info = SimpleNamespace(stable_id="rebind-device", device_type="Venus E")
     coordinator.udp_client.get_device_info = AsyncMock(
         side_effect=[TimeoutError("old address"), device_info]

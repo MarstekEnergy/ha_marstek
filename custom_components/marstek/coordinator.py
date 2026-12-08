@@ -17,11 +17,8 @@ from aiomarstek import (
     MarstekDeviceInfo,
     MarstekDeviceStatus,
     MarstekManualSlot,
-    MarstekMethodNotSupported,
     MarstekNoResponse,
-    MarstekSetError,
     MarstekStatusValue,
-    MarstekTimeError,
     MarstekUDPClient,
     normalize_ip_address,
 )
@@ -30,10 +27,6 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import (
-    async_track_time_change,
-    async_track_time_interval,
-)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -43,14 +36,7 @@ from .const import (
     CONF_PORT,
     CONF_TIME_SYNC,
     DOMAIN,
-    TIME_DAILY_SYNC_HOUR,
-    TIME_READ_INTERVAL,
-    TIME_SYNC_DAILY,
     TIME_SYNC_OFF,
-    TIME_SYNC_OPTIONS,
-    TIME_SYNC_SETUP,
-    TIME_SYNC_THRESHOLD,
-    TIME_ZONE_MISMATCH_MIN,
     WRITE_DEBOUNCE_DELAY,
 )
 from .helpers import (
@@ -62,6 +48,7 @@ from .helpers import (
 )
 from .service_schema import is_tombstone, slot_key
 from .session import DeviceSession
+from .time_sync import DeviceClock
 from .write_queue import DebouncedWriteQueue
 
 _LOGGER = logging.getLogger(__name__)
@@ -213,22 +200,6 @@ def _slot_from_stored(raw: object) -> MarstekManualSlot | None:
         )
     except KeyError, TypeError, ValueError, OverflowError:
         return None
-
-
-def _looks_like_time_zone_offset(offset: float) -> bool:
-    """True when an offset looks like a time-zone difference, not drift.
-
-    Clock drift of two hours or more is implausible, while a whole-hour offset
-    of that size is what two clocks in different zones (or one that missed a
-    daylight-saving switch) produce. A 30/60 min DST slip stays below the bound
-    and is corrected normally. The reply is truncated to whole seconds, so a
-    minute of slack on either side of the hour is accepted.
-    """
-    magnitude = abs(offset)
-    if magnitude < TIME_ZONE_MISMATCH_MIN:
-        return False
-    remainder = magnitude % 3600
-    return remainder <= 60 or remainder >= 3540
 
 
 def _failure_reason(err: Exception) -> str:
@@ -384,16 +355,13 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         # correction, and never written unless the user picked a sync option:
         # Time.Set overwrites a wall clock that the device's schedules and its
         # daily energy counters are built on.
-        self.time_sync_mode: str = config_entry.options.get(
-            CONF_TIME_SYNC, TIME_SYNC_OFF
+        self.clock = DeviceClock(
+            hass,
+            self.session,
+            mode=config_entry.options.get(CONF_TIME_SYNC, TIME_SYNC_OFF),
+            on_update=self.async_update_listeners,
+            on_check=self._async_clock_check,
         )
-        self._device_time: datetime | None = None
-        self._device_time_offset: float | None = None
-        self._device_time_checked_at: datetime | None = None
-        # None until a Time.Get has answered: a firmware may lack the method,
-        # and a silent first read must not count as "unsupported".
-        self._time_method_supported: bool | None = None
-        self._time_unsubs: list[Callable[[], None]] = []
         # Capability recovery after a user restart: the flag arms the one-shot
         # entry reload, and the other keeps it from being scheduled twice.
         self._capability_reload_due = False
@@ -562,7 +530,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
     @property
     def device_time(self) -> datetime | None:
         """Last clock reading of the device, as a naive local datetime."""
-        return self._device_time
+        return self.clock.device_time
 
     @property
     def device_time_offset(self) -> float | None:
@@ -571,12 +539,17 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         Positive means the device is ahead. ``None`` until a Time.Get has
         answered (or when the firmware does not implement it).
         """
-        return self._device_time_offset
+        return self.clock.offset
 
     @property
     def time_method_supported(self) -> bool | None:
         """Whether the firmware answers Time.Get, or None while unknown."""
-        return self._time_method_supported
+        return self.clock.supported
+
+    @property
+    def time_sync_mode(self) -> str:
+        """Return the configured clock sync mode."""
+        return self.clock.mode
 
     @property
     def unsupported_methods(self) -> frozenset[str]:
@@ -592,7 +565,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         lookup = getattr(self.udp_client, "unsupported_methods", None)
         methods = lookup(self.device_ip) if callable(lookup) else ()
         unsupported = set(methods) if isinstance(methods, (set, frozenset)) else set()
-        if self._time_method_supported is False:
+        if self.clock.supported is False:
             unsupported.add(CMD_TIME_GET)
         return frozenset(unsupported)
 
@@ -633,7 +606,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             )
         # The clock has its own verdict (see time_method_supported); let the
         # next clock read decide it again instead of keeping the old "no".
-        self._time_method_supported = None
+        self.clock.reset_verdict()
 
     def _schedule_capability_reload(self) -> None:
         """Reload the entry once so entities match the new firmware.
@@ -676,217 +649,24 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             )
 
     def device_time_attributes(self) -> dict[str, Any] | None:
-        """Return the raw clock reading and its timestamp as sensor attributes.
+        """Return the clock reading and its timestamp as sensor attributes."""
+        return self.clock.attributes()
 
-        Keys and order are fixed so an unchanged reading compares equal and
-        the recorder does not write a row on every poll.
-        """
-        if self._device_time is None:
-            return None
-        attributes: dict[str, Any] = {
-            "device_time": self._device_time.isoformat(timespec="seconds"),
-            "time_sync_mode": self.time_sync_mode,
-        }
-        if self._device_time_checked_at is not None:
-            attributes["checked_at"] = self._device_time_checked_at.isoformat(
-                timespec="seconds"
-            )
-        return attributes
+    async def _async_clock_check(self, *, correct: bool = False) -> float | None:
+        """Run the public clock check, resolved late so a patch intercepts it."""
+        return await self.async_check_device_time(correct=correct)
 
     async def async_check_device_time(self, *, correct: bool = False) -> float | None:
-        """Read the device clock and optionally correct it; never raises.
-
-        This is what the periodic read and the opt-in sync call. A device
-        that stays silent, a firmware without Time.Get and a rejected write
-        all leave the previous reading in place instead of disturbing the
-        poll loop.
-        """
-        try:
-            return await self._async_check_device_time(correct=correct, force=False)
-        except MarstekMethodNotSupported:
-            self._mark_time_unsupported()
-            return None
-        except MarstekSetError as err:
-            _LOGGER.warning(
-                "Device %s rejected the clock update: %s",
-                self.device_ip,
-                err.reason,
-            )
-            return self._device_time_offset
-        except (TimeoutError, OSError, TypeError, MarstekTimeError) as err:
-            _LOGGER.debug("Could not read the clock of %s: %s", self.device_ip, err)
-            return self._device_time_offset
+        """Read the device clock and optionally correct it; never raises."""
+        return await self.clock.async_check(correct=correct)
 
     async def async_sync_device_time(self) -> float | None:
-        """Force the device clock to Home Assistant local time.
-
-        The "Sync time" button calls this: unlike the automatic path it skips
-        the time-zone heuristic, because the user asked for the write. Errors
-        propagate so the button can report them.
-        """
-        return await self._async_check_device_time(correct=True, force=True)
-
-    async def _async_check_device_time(
-        self, *, correct: bool, force: bool
-    ) -> float | None:
-        """Read the device clock, and write it when a correction is due.
-
-        Both exchanges are serialised against polls with the session's lock
-        and the quiet gap, exactly like a control write, so a poll cannot land
-        inside the round or right before the command.
-        """
-        if self._time_method_supported is False:
-            raise MarstekMethodNotSupported(self.device_ip, "Time.Get")
-        async with self.session.locked():
-            device_time = await self.session.request(
-                self.udp_client.get_device_time, self.device_ip, port=self.device_port
-            )
-            self._time_method_supported = True
-            offset = self._store_device_time(device_time)
-
-            if not correct or not (force or self._needs_correction(offset)):
-                self.async_update_listeners()
-                return offset
-
-            # Naive local wall clock: Time.Set has no timezone field, so the
-            # device stores exactly these fields and schedules against them.
-            local_now = dt_util.now().replace(tzinfo=None)
-            await self.session.request(
-                self.udp_client.set_device_time,
-                self.device_ip,
-                local_now,
-                port=self.device_port,
-            )
-            _LOGGER.info(
-                "Set the clock of %s to %s (was %+.0f s off)",
-                self.device_ip,
-                local_now.isoformat(timespec="seconds"),
-                offset,
-            )
-
-            # Read the clock back: the reply is the ground truth, and the
-            # second between measuring the offset and sending the command
-            # shows up here.
-            try:
-                device_time = await self.session.request(
-                    self.udp_client.get_device_time,
-                    self.device_ip,
-                    port=self.device_port,
-                )
-            except (TimeoutError, OSError, TypeError, MarstekTimeError) as err:
-                # The write was acknowledged, so the clock is correct within
-                # the second it took to send it.
-                _LOGGER.debug(
-                    "Could not read the clock of %s back after setting it: %s",
-                    self.device_ip,
-                    err,
-                )
-                self._device_time = local_now
-                self._device_time_offset = 0.0
-                self._device_time_checked_at = dt_util.utcnow()
-                self.async_update_listeners()
-                return 0.0
-
-            offset = self._store_device_time(device_time)
-            self.async_update_listeners()
-            return offset
-
-    def _store_device_time(self, device_time: datetime) -> float:
-        """Record a clock reading and return its offset from HA local time.
-
-        ``device_time`` is the device's naive wall clock and the comparison is
-        against Home Assistant's local wall clock (not UTC): Time.Set carries
-        no timezone, so wall-clock equality is what keeps schedules aligned.
-        """
-        offset = (device_time - dt_util.now().replace(tzinfo=None)).total_seconds()
-        self._device_time = device_time
-        self._device_time_offset = offset
-        self._device_time_checked_at = dt_util.utcnow()
-        return offset
-
-    def _needs_correction(self, offset: float) -> bool:
-        """Whether an automatic sync should write this offset."""
-        if abs(offset) < TIME_SYNC_THRESHOLD:
-            return False
-        if _looks_like_time_zone_offset(offset):
-            _LOGGER.warning(
-                "The clock of %s is %+.0f s from Home Assistant, close to a "
-                "whole number of hours. That is usually a time-zone difference "
-                "or a missed daylight-saving switch rather than drift, so the "
-                "automatic sync leaves it alone. Check the time zone in the "
-                "Marstek app, or press the sync button to force the write",
-                self.device_ip,
-                offset,
-            )
-            return False
-        return True
-
-    def _mark_time_unsupported(self) -> None:
-        """Remember that this firmware lacks Time.Get / Time.Set."""
-        if self._time_method_supported is False:
-            return
-        self._time_method_supported = False
-        _LOGGER.info(
-            "Device %s does not implement Time.Get/Time.Set (firmware older "
-            "than Open API 4.0); clock sync is unavailable",
-            self.device_ip,
-        )
-
-    async def _async_setup_time_sync(self) -> None:
-        """Read the clock once, then schedule the periodic reads/corrections.
-
-        The first read runs before the platforms are created, so an old
-        firmware (no Time.Get) is known by then and its clock entities never
-        enter the registry. It is one status request; a device that does not
-        answer only costs the read timeout and setup still succeeds.
-        """
-        await self.async_check_device_time(
-            correct=self.time_sync_mode in (TIME_SYNC_SETUP, TIME_SYNC_DAILY)
-        )
-        self._time_unsubs.append(
-            async_track_time_interval(
-                self.hass,
-                self._async_time_read_tick,
-                timedelta(seconds=TIME_READ_INTERVAL),
-            )
-        )
-        if self.time_sync_mode == TIME_SYNC_DAILY:
-            self._time_unsubs.append(
-                async_track_time_change(
-                    self.hass,
-                    self._async_daily_time_sync,
-                    hour=TIME_DAILY_SYNC_HOUR,
-                    minute=0,
-                    second=0,
-                )
-            )
-
-    async def _async_time_read_tick(self, _now: datetime) -> None:
-        """Refresh the diagnostic offset every TIME_READ_INTERVAL."""
-        await self.async_check_device_time()
-
-    async def _async_daily_time_sync(self, _now: datetime) -> None:
-        """Run the once-a-day correction."""
-        await self.async_check_device_time(correct=True)
+        """Force the device clock to Home Assistant local time."""
+        return await self.clock.async_sync()
 
     async def async_set_time_sync_mode(self, mode: str) -> None:
-        """Apply a clock sync mode chosen from the panel.
-
-        The config entry option is the source of truth and the caller persists
-        it; this rebuilds the timers in place so the change lands without a
-        reload, and checks the clock right away when the new mode corrects it,
-        so the panel does not show the old drift until the next tick.
-        """
-        if mode not in TIME_SYNC_OPTIONS:
-            raise ValueError(f"unknown time sync mode: {mode!r}")
-        if mode == self.time_sync_mode:
-            return
-        self.time_sync_mode = mode
-        for unsub in self._time_unsubs:
-            unsub()
-        self._time_unsubs.clear()
-        await self._async_setup_time_sync()
-        self.async_update_listeners()
+        """Apply a clock sync mode chosen from the panel."""
+        await self.clock.async_set_mode(mode)
 
     async def _async_load_manual_schedule(self) -> None:
         """Restore the persisted schedule before the first poll."""
@@ -1026,7 +806,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             )
 
         self.device_info = device_info
-        await self._async_setup_time_sync()
+        await self.clock.async_setup()
 
     def adopt_client(self, client: MarstekUDPClient) -> None:
         """Poll through a newly bound client after the manager rebound it.
@@ -1043,7 +823,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         # either: keep the panel from saying "Not supported" about a firmware
         # whose verdicts were just forgotten. The next clock read decides it
         # again.
-        self._time_method_supported = None
+        self.clock.reset_verdict()
         _LOGGER.debug(
             "Device %s now polls through UDP source port %s",
             self.device_ip,
@@ -1854,9 +1634,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         scheduled/debounced refresh -- otherwise a queued refresh could still
         poll the device after the entry unloaded.
         """
-        for unsub in self._time_unsubs:
-            unsub()
-        self._time_unsubs.clear()
+        await self.clock.async_stop()
         await self._write_queue.async_shutdown()
         await super().async_shutdown()
 

@@ -137,7 +137,7 @@ async def test_an_old_library_says_why_the_verdicts_survive(
 
 async def test_a_rebind_reopens_the_clock_verdict(coordinator) -> None:
     """The client's verdicts die with the old socket; the clock's must too."""
-    coordinator._time_method_supported = False
+    coordinator.clock._supported = False
 
     coordinator.adopt_client(MagicMock())
 

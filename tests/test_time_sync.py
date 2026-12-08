@@ -34,11 +34,9 @@ from custom_components.marstek.const import (
     TIME_SYNC_OFF,
     TIME_SYNC_SETUP,
 )
-from custom_components.marstek.coordinator import (
-    MarstekDataUpdateCoordinator,
-    _looks_like_time_zone_offset,
-)
+from custom_components.marstek.coordinator import MarstekDataUpdateCoordinator
 from custom_components.marstek.sensor import SENSOR_DESCRIPTIONS, MarstekSensor
+from custom_components.marstek.time_sync import _looks_like_time_zone_offset
 
 DEVICE_IP = "192.168.1.50"
 DEVICE_PORT = 30000
@@ -187,7 +185,7 @@ async def test_silent_device_keeps_the_previous_offset(
 ) -> None:
     """A timeout is not 'unsupported'; the last reading stays on screen."""
     coordinator = _make_coordinator(hass)
-    coordinator._device_time_offset = 12.0
+    coordinator.clock._device_time_offset = 12.0
     coordinator.udp_client.get_device_time = AsyncMock(side_effect=TimeoutError)
     offset = await coordinator.async_check_device_time()
 
@@ -217,7 +215,7 @@ async def test_button_is_created_until_the_firmware_says_no(
         "MarstekSyncTimeButton",
     ]
 
-    coordinator._time_method_supported = False
+    coordinator.clock._supported = False
     added.clear()
     await button_platform.async_setup_entry(MagicMock(), entry, added.extend)
     assert [type(entity).__name__ for entity in added] == ["MarstekRestartButton"]
@@ -228,7 +226,7 @@ async def test_button_reports_an_unsupported_firmware(
 ) -> None:
     """Pressing sync on an old firmware raises a readable error."""
     coordinator = _make_coordinator(hass)
-    coordinator._time_method_supported = False
+    coordinator.clock._supported = False
     button = MarstekSyncTimeButton(coordinator)
 
     with pytest.raises(HomeAssistantError, match="does not support"):
@@ -240,9 +238,9 @@ async def test_sensor_value_and_attributes_come_from_the_coordinator(
 ) -> None:
     """The diagnostic sensor shows the offset and the raw device clock."""
     coordinator = _make_coordinator(hass)
-    coordinator._device_time = datetime(2026, 12, 2, 12, 1, 30)
-    coordinator._device_time_offset = 90.0
-    coordinator._device_time_checked_at = FIXED_NOW
+    coordinator.clock._device_time = datetime(2026, 12, 2, 12, 1, 30)
+    coordinator.clock._device_time_offset = 90.0
+    coordinator.clock._device_time_checked_at = FIXED_NOW
     description = next(
         item for item in SENSOR_DESCRIPTIONS if item.key == "device_time_offset"
     )
@@ -261,7 +259,7 @@ async def test_time_sensor_is_dropped_without_firmware_support(
 ) -> None:
     """A firmware without Time.Get must not leave an unknown sensor forever."""
     coordinator = _make_coordinator(hass)
-    coordinator._time_method_supported = False
+    coordinator.clock._supported = False
     added: list = []
     await sensor_platform.async_setup_entry(
         MagicMock(), SimpleNamespace(runtime_data=coordinator), added.extend
@@ -281,15 +279,15 @@ async def test_mode_change_rebuilds_the_clock_timers(
     set_time = AsyncMock()
     coordinator.udp_client.set_device_time = set_time
     old_unsub = MagicMock()
-    coordinator._time_unsubs.append(old_unsub)
+    coordinator.clock._unsubs.append(old_unsub)
 
     with (
         patch(
-            "custom_components.marstek.coordinator.async_track_time_interval",
+            "custom_components.marstek.time_sync.async_track_time_interval",
             MagicMock(return_value=MagicMock()),
         ) as interval,
         patch(
-            "custom_components.marstek.coordinator.async_track_time_change",
+            "custom_components.marstek.time_sync.async_track_time_change",
             MagicMock(return_value=MagicMock()),
         ) as change,
     ):
@@ -302,7 +300,7 @@ async def test_mode_change_rebuilds_the_clock_timers(
     # Switching the correction on applies it immediately, so the panel does not
     # keep showing the old drift until the next scheduled tick.
     set_time.assert_awaited_once()
-    assert len(coordinator._time_unsubs) == 2
+    assert len(coordinator.clock._unsubs) == 2
 
 
 async def test_same_mode_is_a_no_op(hass: HomeAssistant) -> None:
@@ -313,7 +311,7 @@ async def test_same_mode_is_a_no_op(hass: HomeAssistant) -> None:
     await coordinator.async_set_time_sync_mode(TIME_SYNC_DAILY)
 
     coordinator.udp_client.get_device_time.assert_not_awaited()
-    assert coordinator._time_unsubs == []
+    assert coordinator.clock._unsubs == []
 
 
 async def test_unknown_mode_is_rejected(hass: HomeAssistant) -> None:
@@ -365,12 +363,12 @@ async def test_shutdown_cancels_the_clock_timers(hass: HomeAssistant) -> None:
     """An unloaded entry must not keep reading the clock."""
     coordinator = _make_coordinator(hass)
     unsub = MagicMock()
-    coordinator._time_unsubs.append(unsub)
+    coordinator.clock._unsubs.append(unsub)
 
     await coordinator.async_shutdown()
 
     unsub.assert_called_once()
-    assert coordinator._time_unsubs == []
+    assert coordinator.clock._unsubs == []
 
 
 async def test_daily_mode_registers_a_daily_timer_and_setup_mode_does_not(
@@ -382,11 +380,11 @@ async def test_daily_mode_registers_a_daily_timer_and_setup_mode_does_not(
 
     with (
         patch(
-            "custom_components.marstek.coordinator.async_track_time_interval",
+            "custom_components.marstek.time_sync.async_track_time_interval",
             MagicMock(return_value=MagicMock()),
         ) as interval,
         patch(
-            "custom_components.marstek.coordinator.async_track_time_change",
+            "custom_components.marstek.time_sync.async_track_time_change",
             MagicMock(return_value=MagicMock()),
         ) as change,
         patch.object(
@@ -396,14 +394,14 @@ async def test_daily_mode_registers_a_daily_timer_and_setup_mode_does_not(
             setup, "async_check_device_time", AsyncMock(return_value=None)
         ) as setup_check,
     ):
-        await daily._async_setup_time_sync()
+        await daily.clock.async_setup()
         assert interval.call_count == 1
         assert change.call_count == 1
         daily_check.assert_awaited_once_with(correct=True)
 
         interval.reset_mock()
         change.reset_mock()
-        await setup._async_setup_time_sync()
+        await setup.clock.async_setup()
         assert interval.call_count == 1
         assert change.call_count == 0
         setup_check.assert_awaited_once_with(correct=True)
@@ -422,11 +420,11 @@ async def test_setup_read_asks_for_a_correction_only_when_opted_in(
             coordinator, "async_check_device_time", AsyncMock(return_value=0.0)
         ) as check,
         patch(
-            "custom_components.marstek.coordinator.async_track_time_interval",
+            "custom_components.marstek.time_sync.async_track_time_interval",
             MagicMock(return_value=MagicMock()),
         ),
     ):
-        await coordinator._async_setup_time_sync()
+        await coordinator.clock.async_setup()
 
     check.assert_awaited_once_with(correct=False)
     await coordinator.async_shutdown()
