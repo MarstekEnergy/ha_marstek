@@ -607,3 +607,96 @@ def test_readback_giving_up_drops_the_pending_value(coordinator) -> None:
     coordinator._schedule_readback_retry()
 
     assert "device_mode" not in coordinator._pending_values
+
+
+def test_readback_stale_check_compares_the_pre_write_value(coordinator) -> None:
+    """Staleness is defined against what the control reported before the write."""
+    coordinator._readback_key = "dod"
+    coordinator._readback_before = 40.0
+    reported = SimpleNamespace(get_value=lambda _key: 40.0)
+
+    assert coordinator._readback_still_stale(reported) is True
+
+    reported.get_value = lambda _key: 55.0
+    assert coordinator._readback_still_stale(reported) is False
+
+    # A status the key cannot be read from must not look stale forever.
+    reported.get_value = MagicMock(side_effect=KeyError("dod"))
+    assert coordinator._readback_still_stale(reported) is False
+
+    coordinator._readback_key = None
+    assert coordinator._readback_still_stale(reported) is False
+
+
+def test_readback_retry_schedules_the_next_delay(coordinator) -> None:
+    """Each attempt spends the next delay and keeps the extras group forced."""
+    coordinator._readback_key = "dod"
+    coordinator._readback_attempts = 0
+    coordinator._force_extras = False
+    coordinator._async_read_back = MagicMock()
+    coordinator.config_entry.async_create_background_task = MagicMock()
+
+    coordinator._schedule_readback_retry()
+
+    assert coordinator._readback_attempts == 1
+    assert coordinator._force_extras is True
+    coordinator._async_read_back.assert_called_once_with(READBACK_RETRY_DELAYS[0])
+    task_name = coordinator.config_entry.async_create_background_task.call_args.args[2]
+    assert task_name == f"Marstek readback retry {DEVICE_IP}"
+
+
+def test_readback_retry_without_a_pending_write_is_a_noop(coordinator) -> None:
+    """A poll that answers nothing must not schedule a readback by itself."""
+    coordinator._readback_key = None
+    coordinator.config_entry.async_create_background_task = MagicMock()
+
+    coordinator._schedule_readback_retry()
+
+    assert coordinator._readback_attempts == 0
+    coordinator.config_entry.async_create_background_task.assert_not_called()
+
+
+async def test_poll_with_the_old_value_keeps_the_readback_alive(coordinator) -> None:
+    """A poll that still reports the old value keeps the retries going."""
+    status = SimpleNamespace(
+        manual_slots=None, device_mode="auto", get_value=lambda _key: 40
+    )
+    coordinator.udp_client.get_device_status = AsyncMock(return_value=status)
+    coordinator.udp_client.unsupported_methods = lambda _ip: frozenset()
+    coordinator._readback_key = "dod"
+    coordinator._readback_before = 40
+    coordinator._schedule_readback_retry = MagicMock()
+
+    data = await coordinator._async_update_data()
+
+    assert data is status
+    coordinator._schedule_readback_retry.assert_called_once_with()
+    assert coordinator._readback_key == "dod"
+
+
+async def test_poll_that_lands_the_new_value_clears_the_readback(coordinator) -> None:
+    """The first poll that reports the new value ends the retry schedule."""
+    status = SimpleNamespace(
+        manual_slots=None, device_mode="auto", get_value=lambda _key: 55
+    )
+    coordinator.udp_client.get_device_status = AsyncMock(return_value=status)
+    coordinator.udp_client.unsupported_methods = lambda _ip: frozenset()
+    coordinator._readback_key = "dod"
+    coordinator._readback_before = 40
+    coordinator._force_extras = True
+
+    data = await coordinator._async_update_data()
+
+    assert data is status
+    assert coordinator._readback_key is None
+    assert coordinator._force_extras is False
+
+
+async def test_poll_reports_a_network_error(coordinator) -> None:
+    """A socket error names the layer instead of looking like silence."""
+    coordinator.udp_client.get_device_status = AsyncMock(side_effect=OSError("boom"))
+
+    with pytest.raises(UpdateFailed) as err:
+        await coordinator._async_update_data()
+
+    assert err.value.translation_placeholders["reason"] == "network error"
