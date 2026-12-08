@@ -1,0 +1,128 @@
+/*
+ * Design tokens for the Marstek panel.
+ *
+ * Values are taken 1:1 from the 1440x1645 device page:
+ * page background, white surfaces, the #787880 grey family used for every
+ * hairline / chip / muted label, and the four series accents (battery cyan,
+ * load red, grid amber, SOC blue) plus the green/amber/red state trio.
+ *
+ * Only CSS custom properties and the base typography live here; anything that
+ * lays out a block belongs in layout.css and anything that draws a control
+ * belongs in components.css.
+ */
+
+.mk-app {
+  /* surfaces */
+  --mk-bg: #f2f3f5;
+  --mk-surface: #ffffff;
+
+  /* type */
+  --mk-text: #3e3e3e;
+  --mk-text-strong: #575757;
+  --mk-muted: #777777;
+  --mk-faint: #92979e;
+
+  /* the #787880 family, pre-mixed so every fill matches the file exactly */
+  --mk-hairline: rgba(120, 120, 128, 0.2);
+  --mk-fill-4: rgba(120, 120, 128, 0.04);
+  --mk-fill-8: rgba(120, 120, 128, 0.08);
+  --mk-fill-12: rgba(120, 120, 128, 0.12);
+  --mk-fill-16: rgba(120, 120, 128, 0.16);
+  --mk-fill-20: rgba(120, 120, 128, 0.2);
+
+  /* series / state accents */
+  --mk-cyan: #21c1d7;
+  --mk-cyan-soft: #88f1ff;
+  --mk-red: #ff5050;
+  --mk-red-ink: #d94f57;
+  --mk-red-bg: #fecccf;
+  --mk-amber: #ffb800;
+  --mk-amber-ink: #996e00;
+  --mk-green: #35e15b;
+  --mk-green-ink: #25a568;
+  --mk-green-bg: #e5f6eb;
+  --mk-blue: #3b7ff2;
+  --mk-grey-off: #d1d1d6;
+
+  /* SOC bar gradient: red at the empty end, amber mid, cyan at
+     the filled end -- two extra stops the state trio above does not cover. */
+  --mk-soc-red: #ff2121;
+  --mk-soc-cyan: #57c6d1;
+
+  /* geometry */
+  --mk-radius-card: 16px;
+  --mk-radius-btn: 5px;
+  --mk-radius-pill: 13px;
+  --mk-radius-seg: 22px;
+
+  /* type ramp */
+  --mk-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+/* Base typography + a small reset. The panel renders into light DOM, so every
+   selector below is scoped to .mk-app to stay inert on Home Assistant's own
+   chrome. */
+.mk-app,
+.mk-app *,
+.mk-app *::before,
+.mk-app *::after {
+  box-sizing: border-box;
+}
+
+.mk-app {
+  display: block;
+  background: var(--mk-bg);
+  color: var(--mk-text);
+  font-family: var(--mk-font);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+.mk-app h1,
+.mk-app h2,
+.mk-app h3,
+.mk-app p {
+  margin: 0;
+  font: inherit;
+}
+
+.mk-app img {
+  display: block;
+  max-width: 100%;
+}
+
+/* The element part sits inside :where() so this reset stays at class-level
+   specificity (0,1,0). A plain `.mk-app button` selector is (0,1,1) and would
+   beat every single-class component rule (.mk-btn, .mk-devsel-btn, ...) no
+   matter where it is defined, silently resetting their padding, border and
+   background. */
+.mk-app :where(button) {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mk-app :where(button:disabled, select:disabled, input:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mk-app svg {
+  display: block;
+  flex: none;
+}
+
+/* Numerals line up in every table-like list. */
+.mk-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  letter-spacing: -0.01em;
+}

@@ -1,0 +1,192 @@
+/*
+ * Chart chrome: canvas sizing, the pill legend that replaces ECharts' own
+ * legend, the small charge/discharge readout inside the chart card and the
+ * signal-history card header.
+ *
+ * ECharts owns everything inside the canvas (grid, axes, tooltip); the styles
+ * here only frame it, so the two charts share one visual language.
+ */
+
+.mk-chart {
+  width: 100%;
+  /* Plot height chosen so the card totals 661px like the file: 24 pad + 24
+     legend + 460 plot + 20 gap + 112 readout + 24 pad. */
+  height: 460px;
+}
+
+/* Signal card geometry: the plot is taller than the file's 210px so the curve
+   has more room, and the gap above it is tightened to 15px to compensate.
+   24 pad + 32 head + 16 + 14 legend + 15 gap + 230 plot + 24 pad. */
+.mk-chart--wifi {
+  height: 230px;
+  margin-top: 15px;
+}
+
+/* --- legend pills -------------------------------------------------------- */
+
+.mk-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.mk-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mk-text);
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.mk-legend-item:hover {
+  background: var(--mk-fill-8);
+}
+
+.mk-legend-item.is-active {
+  background: var(--mk-fill-12);
+}
+
+.mk-legend-item[aria-pressed="false"] {
+  opacity: 0.4;
+}
+
+/* --- charge / discharge readout ----------------------------------------- */
+
+.mk-offtake {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+/* One readout card: the battery totals and the CT phases share the look. */
+.mk-offtake-box {
+  display: flex;
+  flex-direction: column;
+  width: 275px;
+  min-height: 112px;
+  padding: 20px;
+  border: 1px solid var(--mk-hairline);
+  border-radius: var(--mk-radius-card);
+  background: var(--mk-fill-8);
+}
+
+.mk-offtake-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: var(--mk-text);
+}
+
+.mk-offtake-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.mk-offtake-grid--3 {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+/* One row of four PV inputs. The card takes the rest of the readout row so the
+   four columns keep the same width as the CT phases. */
+.mk-offtake-grid--4 {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.mk-offtake-box--pv {
+  flex: 1 1 275px;
+  width: auto;
+}
+
+.mk-offtake-k {
+  font-size: 10px;
+  color: var(--mk-muted);
+}
+
+.mk-offtake-v {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--mk-text);
+  line-height: 1.2;
+}
+
+.mk-offtake-v span {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--mk-muted);
+  letter-spacing: 0.5px;
+}
+
+/* CT phase figures: the number is a <b> so the live binding can repaint it
+   without clobbering the unit that sits beside it. */
+.mk-offtake-num {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--mk-text);
+  line-height: 1.2;
+}
+
+/* --- signal history card ------------------------------------------------- */
+
+.mk-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.mk-card-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--mk-text);
+}
+
+.mk-wifi-legend {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 16px;
+}
+
+.mk-wifi-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--mk-text);
+}
+
+.mk-wifi-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* --- chart placeholder --------------------------------------------------- */
+
+.mk-chart-ph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 24px;
+  color: var(--mk-faint);
+  font-size: 13px;
+  text-align: center;
+}
