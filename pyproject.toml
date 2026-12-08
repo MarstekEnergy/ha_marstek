@@ -24,6 +24,8 @@ ignore = ["E501"]
 # Tests use assert and pseudo-random data on purpose; both rules target
 # production code, where an assert disappears under `python -O`.
 "tests/*" = ["S101", "S311"]
+# Chinese user-facing messages use full-width punctuation on purpose.
+"custom_components/marstek/telegram/*" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.14"
