@@ -3,7 +3,6 @@
 from typing import override
 
 from aiomarstek import (
-    MAX_CHARGE_POWER_OPTIONS,
     MODE_MANUAL,
     MarstekModeConfig,
     MarstekSetError,
@@ -20,6 +19,21 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import SELECTABLE_MODE_OPTIONS
 from .coordinator import MarstekConfigEntry, MarstekDataUpdateCoordinator
 from .entity import MarstekEntity
+
+# The power selects are a two-position choice: the documented 800 W baseline
+# plus the model's highest tier. The tiers themselves come from the library's
+# per-model power-version table (Venus A 1500, Venus D 2200, Venus E 2500).
+POWER_BASELINE_W = 800
+
+
+def _two_tier_options(device_type: str) -> list[str]:
+    """Return the 800 W baseline and this model's highest power tier."""
+    versions = power_versions_for(device_type)
+    options = [str(POWER_BASELINE_W)]
+    highest = str(max(versions))
+    if highest not in options:
+        options.append(highest)
+    return options
 
 
 async def async_setup_entry(
@@ -147,12 +161,12 @@ class MarstekModeSelect(MarstekSelect):
 class MarstekPowerVersionSelect(MarstekSelect):
     """Charge/discharge power version selector.
 
-    The documented power versions differ per model (1200/1500 W for Venus A,
-    2200 W for Venus D, 2500 W for Venus E), so the options are narrowed to
-    this device's type; unknown models fall back to the full set and let the
-    device reject a value it does not support. ``Sys.GetInfo`` reports the
-    active version as a firmware code, which the client library maps to the
-    watt figure for this entity.
+    The control is a two-position choice: the documented 800 W baseline and the
+    model's highest tier (1500 W for Venus A, 2200 W for Venus D, 2500 W for
+    Venus E). Unknown models fall back to 800/2500 and let the device reject a
+    figure it does not support. ``Sys.GetInfo`` reports the active version as a
+    firmware code, which the client library maps to the watt figure for this
+    entity.
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
@@ -166,9 +180,7 @@ class MarstekPowerVersionSelect(MarstekSelect):
                 options=[],
             ),
         )
-        self._attr_options = [
-            str(v) for v in power_versions_for(coordinator.device_info.device_type)
-        ]
+        self._attr_options = _two_tier_options(coordinator.device_info.device_type)
 
     @property
     @override
@@ -176,15 +188,20 @@ class MarstekPowerVersionSelect(MarstekSelect):
         """Return the version the device reports, or the one it just acknowledged."""
         data = self.coordinator.data
         version = None if data is None else data.power_version
-        if version is None:
+        reported = None if version is None else str(version)
+        # The acknowledged value leads before the option check: the reading can
+        # be a figure the control does not offer (older firmware, or a model the
+        # table omits), and the version just written must still show while that
+        # reading is on its way.
+        option = self.coordinator.display_value("power_version", reported)
+        if option is None:
             return None
-        option = str(version)
-        # A version outside this model's documented set (older firmware, or a
-        # model the table omits) must read as unknown rather than as an option
-        # the select cannot represent.
+        option = str(option)
+        # A version outside this model's documented set must read as unknown
+        # rather than as an option the select cannot represent.
         if option not in self._attr_options:
             return None
-        return str(self.coordinator.display_value("power_version", option))
+        return option
 
     @override
     async def async_select_option(self, option: str) -> None:
@@ -210,9 +227,11 @@ class MarstekMaxChargePowerSelect(MarstekSelect):
     """Maximum battery charge power selector.
 
     The local API defines no option set for ``Set.MaxChargePower`` -- only the
-    watt figure -- so the control offers the two figures the Marstek app uses,
-    800 W and 2500 W, for every model; a device that cannot take 2500 W rejects
-    the write. ``Sys.GetInfo`` reports the active cap as ``max_charge_power``,
+    watt figure -- so the control mirrors the power-version choice: the 800 W
+    baseline and the model's highest tier (1500 W for Venus A, 2200 W for Venus
+    D, 2500 W for Venus E). A device cannot take a figure above its own rating
+    and answers with status 426 instead of a ``set_result``, so the list never
+    offers one. ``Sys.GetInfo`` reports the active cap as ``max_charge_power``,
     so the control shows a reading rather than a remembered write; a cap
     outside the offered list (or one the firmware omits) reads as unknown.
     """
@@ -228,7 +247,7 @@ class MarstekMaxChargePowerSelect(MarstekSelect):
                 options=[],
             ),
         )
-        self._attr_options = [str(v) for v in MAX_CHARGE_POWER_OPTIONS]
+        self._attr_options = _two_tier_options(coordinator.device_info.device_type)
 
     @property
     @override
@@ -236,14 +255,20 @@ class MarstekMaxChargePowerSelect(MarstekSelect):
         """Return the cap the device reports, or the one it just acknowledged."""
         data = self.coordinator.data
         power = None if data is None else data.max_charge_power
-        if power is None:
+        reported = None if power is None else str(power)
+        # The acknowledged value leads before the option check: firmware stores
+        # the cap verbatim, so the reading can sit between the two offered
+        # figures (Venus A reports 900 W) and the cap just written must still
+        # show while that reading is on its way.
+        option = self.coordinator.display_value("max_charge_power", reported)
+        if option is None:
             return None
-        option = str(power)
+        option = str(option)
         # A figure the control does not offer must read as unknown rather than
         # as an option the select cannot represent.
         if option not in self._attr_options:
             return None
-        return str(self.coordinator.display_value("max_charge_power", option))
+        return option
 
     @override
     async def async_select_option(self, option: str) -> None:

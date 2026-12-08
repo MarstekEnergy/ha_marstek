@@ -20,7 +20,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiomarstek import (
-    POWER_VERSIONS,
     MarstekDeviceInfo,
     MarstekDeviceStatus,
     MarstekNoResponse,
@@ -228,26 +227,29 @@ async def test_mode_select_options_come_from_the_constant(coordinator) -> None:
     assert entity.options == ["auto", "manual", "ups"]
 
 
-async def test_power_version_options_follow_the_device_type(coordinator) -> None:
-    """Venus A cannot be set to 2500 W, Venus E can."""
+async def test_power_version_options_are_baseline_and_top_tier(coordinator) -> None:
+    """Each model offers only 800 W and its own highest tier."""
     # Select options are strings in Home Assistant.
-    coordinator.device_info = _device_info("Venus A")
-    assert MarstekPowerVersionSelect(coordinator).options == ["800", "1200", "1500"]
-
-    coordinator.device_info = _device_info("Venus E")
-    assert MarstekPowerVersionSelect(coordinator).options == ["800", "2500"]
-
-    coordinator.device_info = _device_info("Unknown Model")
-    assert MarstekPowerVersionSelect(coordinator).options == [
-        str(version) for version in POWER_VERSIONS
-    ]
-
-
-async def test_max_charge_power_offers_the_two_fixed_options(coordinator) -> None:
-    """The charge cap is 800/2500 on every model; the device rejects the rest."""
-    for device_type in ("Venus A", "Venus E", "Unknown Model"):
+    for device_type, expected in (
+        ("Venus A", ["800", "1500"]),
+        ("Venus D", ["800", "2200"]),
+        ("Venus E", ["800", "2500"]),
+        ("Unknown Model", ["800", "2500"]),
+    ):
         coordinator.device_info = _device_info(device_type)
-        assert MarstekMaxChargePowerSelect(coordinator).options == ["800", "2500"]
+        assert MarstekPowerVersionSelect(coordinator).options == expected
+
+
+async def test_max_charge_power_options_are_baseline_and_top_tier(coordinator) -> None:
+    """The charge cap uses the same two-position list as the power version."""
+    for device_type, expected in (
+        ("Venus A", ["800", "1500"]),
+        ("Venus D", ["800", "2200"]),
+        ("Venus E", ["800", "2500"]),
+        ("Unknown Model", ["800", "2500"]),
+    ):
+        coordinator.device_info = _device_info(device_type)
+        assert MarstekMaxChargePowerSelect(coordinator).options == expected
 
 
 async def test_controls_report_unknown_before_the_device_answers(
@@ -302,7 +304,7 @@ async def test_power_version_outside_the_model_options_is_unknown(
     coordinator,
 ) -> None:
     """A version this model does not offer must not be published as an option."""
-    # Venus E offers 800 / 2500 W; 1200 W belongs to Venus A.
+    # The default fixture is a Venus E, whose options are 800 / 2500 W.
     coordinator.data = SimpleNamespace(power_version=1200)
 
     assert MarstekPowerVersionSelect(coordinator).current_option is None
@@ -312,11 +314,33 @@ async def test_max_charge_power_outside_the_offered_options_is_unknown(
     coordinator,
 ) -> None:
     """A charge cap the control does not offer must not be published either."""
-    # The select only offers 800 / 2500 W; 1200 W belongs to Venus A's grid
-    # power versions, not to this control.
+    # The default fixture is a Venus E, whose options are 800 / 2500 W.
     coordinator.data = SimpleNamespace(max_charge_power=1200)
 
     assert MarstekMaxChargePowerSelect(coordinator).current_option is None
+
+
+@pytest.mark.parametrize(
+    ("factory", "key", "reported"),
+    [
+        (lambda c: MarstekPowerVersionSelect(c), "power_version", 1200),
+        (lambda c: MarstekMaxChargePowerSelect(c), "max_charge_power", 900),
+    ],
+)
+async def test_power_selects_show_the_acknowledged_value_over_an_off_list_reading(
+    coordinator, factory, key: str, reported: int
+) -> None:
+    """A value just written shows even when the device's own reading is not an option.
+
+    Venus A stores the charge cap verbatim and can report 900 W between its
+    800 W baseline and 1500 W top tier; the option check must not hide the
+    write the device already acknowledged.
+    """
+    coordinator.device_info = _device_info("Venus A")
+    coordinator.data = SimpleNamespace(**{key: reported})
+    coordinator.write_pipeline._pending_values[key] = ("1500", monotonic() + 30)
+
+    assert factory(coordinator).current_option == "1500"
 
 
 @pytest.mark.parametrize("cap", [800, 2500])
