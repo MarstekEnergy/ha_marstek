@@ -303,9 +303,7 @@ class ConnectionRecovery:
         # A device that does not answer ping is off or rebooting: a new source
         # port cannot help, and rebinding it would only churn sockets.
         if (
-            await async_ping_host(
-                self._session.device_ip, timeout=REBIND_PING_TIMEOUT
-            )
+            await async_ping_host(self._session.device_ip, timeout=REBIND_PING_TIMEOUT)
             is False
         ):
             _LOGGER.warning(

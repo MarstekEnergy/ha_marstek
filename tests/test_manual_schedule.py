@@ -83,7 +83,9 @@ def test_a_stored_slot_round_trips_through_the_payload() -> None:
         (1, True),
     ],
 )
-def test_stored_slot_accepts_both_flag_encodings(stored: object, expected: bool) -> None:
+def test_stored_slot_accepts_both_flag_encodings(
+    stored: object, expected: bool
+) -> None:
     """An older store may hold a string; a broken one must not flip it."""
     payload = manual_slot_payload(_slot(enable=True))
     payload["enable"] = stored
@@ -142,7 +144,9 @@ async def test_load_sorts_deduplicates_and_skips_tombstones(coordinator) -> None
 
 async def test_load_survives_a_corrupt_store(coordinator) -> None:
     """A store that cannot be read leaves the table unknown, not broken."""
-    coordinator.manual_schedule._store.async_load = AsyncMock(side_effect=OSError("gone"))
+    coordinator.manual_schedule._store.async_load = AsyncMock(
+        side_effect=OSError("gone")
+    )
 
     await coordinator.manual_schedule.async_load()
 
@@ -152,7 +156,9 @@ async def test_load_survives_a_corrupt_store(coordinator) -> None:
 
 async def test_load_ignores_a_payload_without_a_slot_list(coordinator) -> None:
     """A store written by another version must not raise."""
-    coordinator.manual_schedule._store.async_load = AsyncMock(return_value={"slots": "nope"})
+    coordinator.manual_schedule._store.async_load = AsyncMock(
+        return_value={"slots": "nope"}
+    )
 
     await coordinator.manual_schedule.async_load()
 
@@ -165,11 +171,17 @@ def test_pending_schedule_leads_and_then_expires(coordinator) -> None:
     pending = _slot(time_num=1, start="06:00", end="07:00")
     coordinator.manual_schedule._cache = (cached,)
 
-    coordinator.write_pipeline._pending_values["manual_slots"] = ((pending,), monotonic() + 30)
+    coordinator.write_pipeline._pending_values["manual_slots"] = (
+        (pending,),
+        monotonic() + 30,
+    )
     assert coordinator.manual_slots == (pending,)
     assert coordinator.manual_schedule_source == "pending"
 
-    coordinator.write_pipeline._pending_values["manual_slots"] = ((pending,), monotonic() - 1)
+    coordinator.write_pipeline._pending_values["manual_slots"] = (
+        (pending,),
+        monotonic() - 1,
+    )
     assert coordinator.manual_slots == (cached,)
     assert "manual_slots" not in coordinator.write_pipeline._pending_values
 
@@ -208,7 +220,9 @@ async def test_remember_persists_only_when_the_schedule_changes(coordinator) -> 
 async def test_remember_keeps_the_table_when_the_store_fails(coordinator) -> None:
     """A failed write must not cost the in-memory copy the panel reads."""
     slot = _slot()
-    coordinator.manual_schedule._store.async_save = AsyncMock(side_effect=OSError("disk"))
+    coordinator.manual_schedule._store.async_save = AsyncMock(
+        side_effect=OSError("disk")
+    )
 
     await coordinator.manual_schedule.async_remember(
         SimpleNamespace(manual_slots=(slot,), device_mode="manual")

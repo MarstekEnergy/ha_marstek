@@ -103,7 +103,9 @@ def coordinator(
 def reachable(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """Default the ICMP gate to "the device is up"."""
     pinger = AsyncMock(return_value=True)
-    monkeypatch.setattr("custom_components.marstek.connection_recovery.async_ping_host", pinger)
+    monkeypatch.setattr(
+        "custom_components.marstek.connection_recovery.async_ping_host", pinger
+    )
     return pinger
 
 
@@ -250,7 +252,9 @@ async def test_third_failure_pauses_rebinding_and_slows_polling(
     manager.async_rebind.assert_not_awaited()
 
     # Once the pause expires a fresh episode is allowed.
-    coordinator.recovery._rebind_cooldown_until = dt_util.utcnow() - timedelta(seconds=1)
+    coordinator.recovery._rebind_cooldown_until = dt_util.utcnow() - timedelta(
+        seconds=1
+    )
     await _silent_polls(coordinator, 1)
     manager.async_rebind.assert_awaited_once()
     assert coordinator.rebind_attempts == 1
@@ -274,7 +278,9 @@ async def test_daily_limit_stops_rebinding(
 ) -> None:
     """Six rebinds in 24 hours is the ceiling, whatever the pauses allow."""
     now = dt_util.utcnow()
-    coordinator.recovery._rebind_times = [now - timedelta(hours=index) for index in range(6)]
+    coordinator.recovery._rebind_times = [
+        now - timedelta(hours=index) for index in range(6)
+    ]
     assert len(coordinator.recovery._rebind_times) == REBIND_DAILY_LIMIT
 
     await _silent_polls(coordinator, REBIND_AFTER_SILENT_POLLS)

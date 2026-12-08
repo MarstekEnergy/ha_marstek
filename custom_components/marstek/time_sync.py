@@ -283,9 +283,7 @@ class DeviceClock:
         enter the registry. It is one status request; a device that does not
         answer only costs the read timeout and setup still succeeds.
         """
-        await self._on_check(
-            correct=self.mode in (TIME_SYNC_SETUP, TIME_SYNC_DAILY)
-        )
+        await self._on_check(correct=self.mode in (TIME_SYNC_SETUP, TIME_SYNC_DAILY))
         self._unsubs.append(
             async_track_time_interval(
                 self._hass,
