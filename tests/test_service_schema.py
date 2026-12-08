@@ -1,21 +1,19 @@
 """Behavioral tests for the service schemas and mode-config builder.
 
-These tests cover the pure logic that does not depend on a running Home
-Assistant instance: schema validation and the translation from a service
-payload to an aiomarstek MarstekModeConfig. service_schema.py is loaded
-directly from its file so the package __init__ (which imports Home
-Assistant) is never executed. Config-flow and live-service behavior still
-needs pytest-homeassistant; this file covers the parts that can be reasoned
-about without it.
+These tests cover the pure logic behind the service handlers: schema
+validation and the translation from a service payload to an aiomarstek
+MarstekModeConfig. They import the module through its package, so the tests run
+in the same environment as the rest of the integration suite.
 """
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
 import pytest
 import voluptuous as vol
+
+from custom_components.marstek import service_schema
 
 COMPONENT = (
     Path(__file__).resolve().parents[1]
@@ -23,13 +21,6 @@ COMPONENT = (
     / "marstek"
     / "service_schema.py"
 )
-
-# Load service_schema.py as a standalone module: it depends only on
-# voluptuous and aiomarstek, never on the Home Assistant runtime.
-_spec = importlib.util.spec_from_file_location("marstek_service_schema", COMPONENT)
-assert _spec is not None and _spec.loader is not None
-service_schema = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(service_schema)
 
 
 def test_dod_schema_accepts_inclusive_bounds() -> None:
@@ -151,3 +142,211 @@ def test_strict_int_accepts_integer_valued_floats() -> None:
         ]
         == 1200
     )
+
+
+# A valid two-slot Manual schedule. Power is signed: negative charges.
+MANUAL_SLOTS = {
+    "slots": [
+        {
+            "time_num": 0,
+            "start_time": "08:00",
+            "end_time": "10:00",
+            "week_set": 127,
+            "power": -300,
+            "enable": 1,
+        },
+        {
+            "time_num": 9,
+            "start_time": "18:00",
+            "end_time": "20:30",
+            "week_set": 1,
+            "power": 800,
+            "enable": 0,
+        },
+    ]
+}
+
+
+def test_build_manual_slots_maps_every_field() -> None:
+    """A validated payload becomes MarstekManualSlot objects, sign intact."""
+    slots = service_schema.build_manual_slots(MANUAL_SLOTS)
+    assert len(slots) == 2
+    assert slots[0].time_num == 0
+    assert slots[0].start_time == "08:00"
+    assert slots[0].end_time == "10:00"
+    assert slots[0].week_set == 127
+    assert slots[0].power == -300
+    assert slots[0].enable is True
+    assert slots[1].time_num == 9
+    assert slots[1].power == 800
+    assert slots[1].enable is False
+
+
+def test_manual_slot_enable_defaults_to_true() -> None:
+    """Omitting enable keeps the slot active, like the device's own default."""
+    payload = {"slots": [dict(MANUAL_SLOTS["slots"][0])]}
+    del payload["slots"][0]["enable"]
+    slots = service_schema.build_manual_slots(payload)
+    assert slots[0].enable is True
+
+
+def test_build_manual_slots_rejects_duplicate_time_num() -> None:
+    """Two slots cannot claim the same time_num."""
+    payload = {"slots": [MANUAL_SLOTS["slots"][0], dict(MANUAL_SLOTS["slots"][0])]}
+    with pytest.raises(vol.Invalid, match="used more than once"):
+        service_schema.build_manual_slots(payload)
+
+
+def test_build_manual_slots_rejects_overnight_window() -> None:
+    """The panel offers no overnight window, so end must follow start."""
+    payload = {
+        "slots": [
+            {
+                "time_num": 1,
+                "start_time": "22:00",
+                "end_time": "06:00",
+                "week_set": 127,
+                "power": 500,
+            }
+        ]
+    }
+    with pytest.raises(vol.Invalid, match="later than start_time"):
+        service_schema.build_manual_slots(payload)
+
+
+def test_build_manual_slots_requires_a_weekday() -> None:
+    """week_set 0 would select no day and can never run."""
+    payload = {
+        "slots": [
+            {
+                "time_num": 1,
+                "start_time": "08:00",
+                "end_time": "09:00",
+                "week_set": 0,
+                "power": 500,
+            }
+        ]
+    }
+    with pytest.raises(vol.Invalid, match="week_set"):
+        service_schema.build_manual_slots(payload)
+
+
+def test_build_manual_slots_rejects_power_below_minimum() -> None:
+    """A slot below 100 W is a typo, not a schedule."""
+    payload = {
+        "slots": [
+            {
+                "time_num": 1,
+                "start_time": "08:00",
+                "end_time": "09:00",
+                "week_set": 127,
+                "power": 99,
+            }
+        ]
+    }
+    with pytest.raises(vol.Invalid, match="at least 100 W"):
+        service_schema.build_manual_slots(payload)
+
+
+def test_manual_schedule_schema_rejects_bad_time_and_range() -> None:
+    """Time format and week_set bounds are enforced per field."""
+    for slot in (
+        {
+            "time_num": 0,
+            "start_time": "8:00",
+            "end_time": "10:00",
+            "week_set": 127,
+            "power": 300,
+        },
+        {
+            "time_num": 0,
+            "start_time": "08:00",
+            "end_time": "10:00",
+            "week_set": 128,
+            "power": 300,
+        },
+        {
+            "time_num": 10,
+            "start_time": "08:00",
+            "end_time": "10:00",
+            "week_set": 127,
+            "power": 300,
+        },
+    ):
+        with pytest.raises(vol.Invalid):
+            service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": [slot]})
+
+
+def test_build_manual_slots_orders_writes_by_time_num() -> None:
+    """The device receives tim_0 … tim_9 in order, whatever the caller's row order."""
+    slots = [
+        {
+            "time_num": time_num,
+            "start_time": "08:00",
+            "end_time": "09:00",
+            "week_set": 127,
+            "power": 300,
+        }
+        for time_num in (2, 0, 9, 1)
+    ]
+    built = service_schema.build_manual_slots({"slots": slots})
+    assert [slot.time_num for slot in built] == [0, 1, 2, 9]
+
+
+def test_manual_schedule_schema_rejects_empty_and_too_many() -> None:
+    """A Manual schedule holds at most eight series plus the spare tim_9 slot."""
+    with pytest.raises(vol.Invalid):
+        service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": []})
+    slots = [
+        {
+            "time_num": index % 10,
+            "start_time": "08:00",
+            "end_time": "09:00",
+            "week_set": 127,
+            "power": 300,
+        }
+        for index in range(11)
+    ]
+    with pytest.raises(vol.Invalid):
+        service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": slots})
+
+
+def test_manual_schedule_allows_eight_series_plus_spare_slot() -> None:
+    """The tim_9 spare is written back but does not count as a series."""
+    slots = [
+        {
+            "time_num": index,
+            "start_time": "08:00",
+            "end_time": "09:00",
+            "week_set": 127,
+            "power": 300,
+        }
+        for index in range(8)
+    ] + [
+        {
+            "time_num": 9,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "week_set": 127,
+            "power": 300,
+        }
+    ]
+    validated = service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": slots})
+    assert len(validated["slots"]) == 9
+    assert len(service_schema.build_manual_slots({"slots": slots})) == 9
+
+
+def test_manual_schedule_rejects_a_ninth_counted_series() -> None:
+    """Only slot 9 is exempt, so nine other rows are one series too many."""
+    slots = [
+        {
+            "time_num": index,
+            "start_time": "08:00",
+            "end_time": "09:00",
+            "week_set": 127,
+            "power": 300,
+        }
+        for index in range(9)
+    ]
+    with pytest.raises(vol.Invalid, match="at most 8"):
+        service_schema.build_manual_slots({"slots": slots})

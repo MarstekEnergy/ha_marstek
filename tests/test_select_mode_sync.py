@@ -29,6 +29,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.marstek.const import DOMAIN
 from custom_components.marstek.coordinator import MarstekDataUpdateCoordinator
 from custom_components.marstek.select import MarstekModeSelect
+from custom_components.marstek.write_queue import DebouncedWriteQueue
 
 DEVICE_IP = "192.168.1.50"
 
@@ -83,7 +84,7 @@ def test_poll_sync_overwrites_stale_option_and_writes_state(
     """A poll replaces the optimistically shown mode and writes the HA state."""
     entity = _make_select(hass)
     # What the user last picked in the UI, before the device answered.
-    entity._attr_current_option = "ups"
+    entity._attr_current_option = "manual"
     _poll_returns(entity, "auto")
 
     with patch.object(entity, "async_write_ha_state") as write_state:
@@ -116,7 +117,7 @@ def test_initial_option_comes_from_the_coordinator(hass: HomeAssistant) -> None:
 def test_poll_without_data_reports_unknown(hass: HomeAssistant) -> None:
     """No data means no known mode, so the option is cleared."""
     entity = _make_select(hass)
-    entity._attr_current_option = "ups"
+    entity._attr_current_option = "manual"
     _poll_returns(entity, None)
 
     with patch.object(entity, "async_write_ha_state") as write_state:
@@ -141,15 +142,79 @@ async def test_failed_write_restores_the_reported_mode(hass: HomeAssistant) -> N
     entity.async_write_ha_state = MagicMock()
 
     with pytest.raises(HomeAssistantError):
-        await entity.async_select_option("ups")
+        await entity.async_select_option("manual")
 
     assert entity.current_option == "auto"
     # Once for the optimistic value, once to undo it.
     assert entity.async_write_ha_state.call_count == 2
 
 
+async def test_manual_is_sent_without_a_schedule(hass: HomeAssistant) -> None:
+    """Choosing Manual must not rewrite the device's time slots.
+
+    ES.SetMode takes the mode on its own; the schedule the device already holds
+    stays as it is, so no slot is sent and none is invented.
+    """
+    entity = _make_select(hass)
+    _poll_returns(entity, "auto")
+    entity.async_write_ha_state = MagicMock()
+
+    async def _noop() -> None:
+        """A refresh that does nothing: the write is what this test checks."""
+
+    entity.coordinator._write_queue = DebouncedWriteQueue(0, _noop)
+    entity.coordinator.udp_client.set_manual_mode = AsyncMock()
+
+    await entity.async_select_option("manual")
+
+    set_manual = entity.coordinator.udp_client.set_manual_mode
+    set_manual.assert_awaited_once()
+    assert set_manual.await_args.args[0] == DEVICE_IP
+    assert set_manual.await_args.kwargs["port"] == entity.coordinator.device_port
+    assert entity.current_option == "manual"
+
+
+async def test_auto_goes_through_the_client_library(hass: HomeAssistant) -> None:
+    """Only Manual skips the full mode config; the rest uses the library."""
+    entity = _make_select(hass)
+    _poll_returns(entity, "manual")
+    entity.coordinator.udp_client.set_device_mode = AsyncMock()
+    entity.coordinator.udp_client.set_manual_mode = AsyncMock()
+    entity.async_write_ha_state = MagicMock()
+
+    async def _noop() -> None:
+        """A refresh that does nothing."""
+
+    entity.coordinator._write_queue = DebouncedWriteQueue(0, _noop)
+
+    await entity.async_select_option("auto")
+
+    entity.coordinator.udp_client.set_manual_mode.assert_not_awaited()
+    config = entity.coordinator.udp_client.set_device_mode.await_args.args[1]
+    assert config.mode == "auto"
+
+
+async def test_ups_goes_through_the_client_library(hass: HomeAssistant) -> None:
+    """UPS is written as its own mode with ups_cfg enable=1."""
+    entity = _make_select(hass)
+    _poll_returns(entity, "manual")
+    entity.coordinator.udp_client.set_device_mode = AsyncMock()
+    entity.async_write_ha_state = MagicMock()
+
+    async def _noop() -> None:
+        """A refresh that does nothing."""
+
+    entity.coordinator._write_queue = DebouncedWriteQueue(0, _noop)
+
+    await entity.async_select_option("ups")
+
+    config = entity.coordinator.udp_client.set_device_mode.await_args.args[1]
+    assert config.mode == "ups"
+    assert config.to_payload() == {"mode": "UPS", "ups_cfg": {"enable": 1}}
+
+
 def test_unoffered_mode_is_unknown_in_the_select(hass: HomeAssistant) -> None:
-    """Manual/Passive are reported by the sensor, not by the select.
+    """AI/Passive are reported by the sensor, not by the select.
 
     HA maps a ``current_option`` outside the select's ``options`` to unknown
     (``SelectEntity.state`` returns None), so the select only carries the
@@ -157,14 +222,26 @@ def test_unoffered_mode_is_unknown_in_the_select(hass: HomeAssistant) -> None:
     modes are deliberately not re-added to ``options`` just to display them.
     """
     entity = _make_select(hass)
-    _poll_returns(entity, "manual")
+    _poll_returns(entity, "passive")
 
     with patch.object(entity, "async_write_ha_state") as write_state:
         entity._handle_coordinator_update()
 
     # The sync still records the device's real mode ...
-    assert entity.current_option == "manual"
-    # ... but HA publishes it as unknown because "manual" is not selectable.
-    assert "manual" not in entity.options
+    assert entity.current_option == "passive"
+    # ... but HA publishes it as unknown because "passive" is not selectable.
+    assert "passive" not in entity.options
     assert entity.state is None
     write_state.assert_called_once_with()
+
+
+def test_ups_is_shown_as_ups(hass: HomeAssistant) -> None:
+    """UPS is its own work mode, so the select reports it as-is."""
+    entity = _make_select(hass)
+    _poll_returns(entity, "ups")
+
+    with patch.object(entity, "async_write_ha_state"):
+        entity._handle_coordinator_update()
+
+    assert entity.current_option == "ups"
+    assert entity.state == "ups"

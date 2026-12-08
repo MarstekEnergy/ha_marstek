@@ -1,0 +1,247 @@
+"""Behaviour tests for the user-triggered capability refresh.
+
+Clicking Restart is the signal: the user says the unit may have been upgraded.
+The restart write's follow-up clears the client's "method not found" verdicts,
+re-tests the clock, forces the optional components into the next poll, and
+reloads the entry once so entities the old firmware lacked are registered.
+Nothing runs on a timer: a plain poll must not ask the device anything extra.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiomarstek import MarstekDeviceInfo
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.marstek.button import MarstekRestartButton
+from custom_components.marstek.const import DOMAIN
+from custom_components.marstek.coordinator import MarstekDataUpdateCoordinator
+
+DEVICE_IP = "192.168.1.50"
+DEVICE_PORT = 30000
+
+
+def _device_info(version: int | str) -> MarstekDeviceInfo:
+    return MarstekDeviceInfo(
+        id=1,
+        device_type="Venus E",
+        version=version,
+        wifi_name="HomeWiFi",
+        ip=DEVICE_IP,
+        wifi_mac="11:22:33:44:55:66",
+        ble_mac="66:55:44:33:22:11",
+        mac="AA:BB:CC:DD:EE:FF",
+    )
+
+
+@pytest.fixture
+def coordinator(hass: HomeAssistant) -> MarstekDataUpdateCoordinator:
+    """A coordinator whose client still carries the old firmware's verdicts."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="stable-1",
+        data={CONF_HOST: DEVICE_IP, CONF_PORT: DEVICE_PORT},
+    )
+    entry.add_to_hass(hass)
+    client = MagicMock()
+    client.get_device_info = AsyncMock(return_value=_device_info(1513))
+    client.unsupported_methods = lambda _ip: frozenset({"Sys.GetInfo", "Err.Get"})
+    client.clear_unsupported_methods = MagicMock()
+    coordinator = MarstekDataUpdateCoordinator(hass, entry, client)
+    coordinator.device_info = _device_info(1513)
+    coordinator.data = SimpleNamespace()
+    # No quiet-gap sleep: these tests are about the follow-up, not the wire.
+    coordinator._last_exchange_at = None
+    return coordinator
+
+
+def _status() -> SimpleNamespace:
+    return SimpleNamespace(manual_slots=None, device_mode="auto")
+
+
+async def test_a_restart_write_requests_the_refresh(coordinator) -> None:
+    """The restart button treats the refresh as its post-write step."""
+    coordinator.async_write = AsyncMock(return_value=True)
+    button = MarstekRestartButton(coordinator)
+
+    await button.async_press()
+
+    coordinator.udp_client.clear_unsupported_methods.assert_called_once_with(DEVICE_IP)
+    assert coordinator.time_method_supported is None
+    assert coordinator._force_extras is True
+    assert coordinator._capability_reload_due is True
+
+
+async def test_a_superseded_restart_write_does_not_refresh(coordinator) -> None:
+    """A coalesced write never reached the device, so there was no reboot."""
+    coordinator.async_write = AsyncMock(return_value=False)
+    button = MarstekRestartButton(coordinator)
+
+    await button.async_press()
+
+    coordinator.udp_client.clear_unsupported_methods.assert_not_called()
+    assert coordinator._capability_reload_due is False
+
+
+async def test_a_plain_poll_does_not_probe_on_its_own(coordinator) -> None:
+    """No timer, no silence heuristic: only the user's restart refreshes."""
+    coordinator.data = None
+    coordinator.udp_client.get_device_status = AsyncMock(return_value=_status())
+    coordinator._schedule_capability_reload = MagicMock()
+
+    await coordinator._async_update_data()
+
+    coordinator.udp_client.get_device_info.assert_not_awaited()
+    coordinator.udp_client.clear_unsupported_methods.assert_not_called()
+    coordinator._schedule_capability_reload.assert_not_called()
+
+
+async def test_the_reload_waits_for_a_poll_that_answers(coordinator) -> None:
+    """The reboot itself does not schedule anything; the recovery poll does."""
+    coordinator._schedule_capability_reload = MagicMock()
+    coordinator.data = None
+    coordinator.udp_client.get_device_status = AsyncMock(return_value=_status())
+
+    coordinator.async_note_restart()
+    coordinator._schedule_capability_reload.assert_not_called()
+
+    await coordinator._async_update_data()
+
+    coordinator._schedule_capability_reload.assert_called_once_with()
+    assert coordinator._capability_reload_due is False
+
+
+async def test_an_old_library_says_why_the_verdicts_survive(
+    coordinator, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The pinned release may predate the API; that must not fail silently."""
+    coordinator.udp_client = SimpleNamespace()
+
+    with caplog.at_level(logging.WARNING):
+        coordinator.async_note_restart()
+
+    assert "clear_unsupported_methods" in caplog.text
+    assert coordinator.time_method_supported is None
+    assert coordinator._capability_reload_due is True
+
+
+async def test_a_rebind_reopens_the_clock_verdict(coordinator) -> None:
+    """The client's verdicts die with the old socket; the clock's must too."""
+    coordinator._time_method_supported = False
+
+    coordinator.adopt_client(MagicMock())
+
+    assert coordinator.time_method_supported is None
+
+
+async def test_the_delayed_reload_skips_an_entry_that_is_gone(
+    coordinator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timer can outlive the entry; reloading a removed entry would raise."""
+    monkeypatch.setattr(
+        "custom_components.marstek.coordinator.RESTART_RELOAD_DELAY", 0.0
+    )
+    monkeypatch.setattr(
+        coordinator.hass.config_entries, "async_get_entry", lambda _entry_id: None
+    )
+    reloader = AsyncMock()
+    monkeypatch.setattr(coordinator.hass.config_entries, "async_reload", reloader)
+
+    await coordinator._async_reload_after_restart()
+
+    reloader.assert_not_awaited()
+
+
+async def test_a_user_restart_recovers_the_missing_entities_end_to_end(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end, driven through the restart's follow-up step.
+
+    The old firmware rejects Err.Get, so the three error sensors were never
+    created. Restarting clears the verdicts; only the reload adds the entities.
+    This drives the real setup, a real poll, the real reload and the real
+    entity registry.
+    """
+    firmware: dict[str, object] = {"version": 1513, "verdicts": {"Err.Get"}}
+
+    client = MagicMock()
+    client.async_cleanup = AsyncMock()
+    client.get_device_info = AsyncMock(
+        side_effect=lambda *_, **__: _device_info(firmware["version"])
+    )
+    status = MagicMock(device_mode="auto")
+    status.get_value = MagicMock(return_value=None)
+    client.get_device_status = AsyncMock(return_value=status)
+    client.unsupported_methods = lambda _ip: frozenset(firmware["verdicts"])
+    client.clear_unsupported_methods = lambda _ip: firmware["verdicts"].clear()
+
+    monkeypatch.setattr(
+        "custom_components.marstek.async_create_udp_client",
+        AsyncMock(return_value=client),
+    )
+    monkeypatch.setattr(
+        "custom_components.marstek.coordinator.RESTART_RELOAD_DELAY", 0.0
+    )
+    assert await async_setup_component(hass, DOMAIN, {})
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=_device_info(0).stable_id,
+        data={CONF_HOST: DEVICE_IP, CONF_PORT: DEVICE_PORT},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    before = {
+        row.unique_id for row in registry.entities.values() if row.platform == DOMAIN
+    }
+    assert not any(unique_id.endswith("_ems_error") for unique_id in before)
+
+    reloads: list[str] = []
+    original_reload = hass.config_entries.async_reload
+
+    async def counting_reload(entry_id: str) -> bool:
+        reloads.append(entry_id)
+        return await original_reload(entry_id)
+
+    monkeypatch.setattr(hass.config_entries, "async_reload", counting_reload)
+
+    # The upgrade is installed and the user presses Restart. The next poll
+    # answers on the new firmware and its optional methods are asked again.
+    firmware["version"] = 1517
+    firmware["verdicts"] = set()
+    coordinator = entry.runtime_data
+    coordinator.async_note_restart()
+    await coordinator.async_refresh()
+    for _ in range(3):
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert reloads == [entry.entry_id], "exactly one reload per restart"
+    after = {
+        row.unique_id for row in registry.entities.values() if row.platform == DOMAIN
+    }
+    assert after > before
+    assert len(after - before) == 3
+    assert all(
+        any(unique_id.endswith(f"_{key}") for unique_id in after)
+        for key in ("ems_error", "bms_error", "inv_error")
+    )
+    assert entry.state is ConfigEntryState.LOADED
+
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, _device_info(0).stable_id), entry.entry_id
+    )
+    assert device is not None
+    assert device.sw_version == "1517"

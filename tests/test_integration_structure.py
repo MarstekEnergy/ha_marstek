@@ -55,9 +55,12 @@ def test_services_yaml_lists_all_documented_services() -> None:
         (COMPONENT_DIR / "services.yaml").read_text(encoding="utf-8")
     )
     assert set(services) == {
+        "reconnect",
         "set_dod",
+        "set_manual_schedule",
         "set_mode",
         "set_power_version",
+        "set_time_sync_mode",
     }
 
 
@@ -107,6 +110,10 @@ def test_strings_and_en_translation_are_in_sync() -> None:
             f"{platform} entity keys differ between strings.json and en.json"
         )
     assert strings["services"].keys() == en["services"].keys()
+    assert strings.get("issues", {}).keys() == en.get("issues", {}).keys()
+    for key, issue in strings["issues"].items():
+        assert issue == en["issues"][key]
+        assert issue.keys() == {"title", "description"}
     assert strings.get("exceptions", {}).keys() == en.get("exceptions", {}).keys()
 
 
