@@ -12,7 +12,6 @@ from typing import Any, Final, override
 from aiomarstek import (
     CMD_TIME_GET,
     DEFAULT_UDP_PORT,
-    DEVICE_QUIET_GAP,
     PV_DEVICE_TYPES,
     SUPPORTED_DEVICE_TYPES,
     MarstekDeviceInfo,
@@ -62,6 +61,7 @@ from .helpers import (
     async_ping_host,
 )
 from .service_schema import is_tombstone, slot_key
+from .session import DeviceSession
 from .write_queue import DebouncedWriteQueue
 
 _LOGGER = logging.getLogger(__name__)
@@ -303,17 +303,18 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         client_manager: MarstekUDPClientManager | None = None,
     ) -> None:
         """Initialize the coordinator."""
-        self.device_ip = normalize_ip_address(config_entry.data[CONF_HOST])
         # The device UDP port is configurable per device; the local API
         # documents 49152-65535 as the recommended custom range. The shared
         # client binds its own local port, so only the target port here changes
-        # between devices.
-        self.device_port = config_entry.data.get(CONF_PORT, DEFAULT_UDP_PORT)
-        self.udp_client = udp_client
-        # Owns the shared client and can replace it with a socket on a new
-        # local port; None in unit tests and when the integration was set up
-        # without its manager, which disables automatic rebinding.
-        self._client_manager = client_manager
+        # between devices. The session owns the client, the address, the
+        # exchange lock and the quiet-gap clock; everything else reaches them
+        # through it.
+        self.session = DeviceSession(
+            udp_client,
+            client_manager,
+            normalize_ip_address(config_entry.data[CONF_HOST]),
+            config_entry.data.get(CONF_PORT, DEFAULT_UDP_PORT),
+        )
         # Automatic rebind budget for this device. Nothing here is persisted:
         # a restart starts a fresh budget, which is correct because a restart
         # also creates a new socket and therefore a new session.
@@ -336,14 +337,6 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         )
         self._connection_issue_raised = False
         self._rebind_issue_raised = False
-        # Serialises this device's whole poll round against writes, and carries
-        # the moment the device last answered. The client library serialises
-        # individual requests, which is not enough: a write that starts right
-        # after a poll round ends is sent inside the device's quiet gap and is
-        # dropped without an error. Holding this lock across the round and
-        # waiting DEVICE_QUIET_GAP after the last exchange removes that race.
-        self._device_lock = asyncio.Lock()
-        self._last_exchange_at: float | None = None
         self._silent_polls = 0
         # Address recovery budget: see _async_rediscover_address.
         self._rediscover_attempts = 0
@@ -420,6 +413,31 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         )
 
     @property
+    def device_ip(self) -> str:
+        """Return the address the session currently polls."""
+        return self.session.device_ip
+
+    @device_ip.setter
+    def device_ip(self, value: str) -> None:
+        """Move the session to the address a discovery found."""
+        self.session.device_ip = value
+
+    @property
+    def device_port(self) -> int:
+        """Return the configured device UDP port."""
+        return self.session.device_port
+
+    @property
+    def udp_client(self) -> MarstekUDPClient:
+        """Return the client the session exchanges through."""
+        return self.session.client
+
+    @udp_client.setter
+    def udp_client(self, client: MarstekUDPClient) -> None:
+        """Swap in a client without touching the session's other state."""
+        self.session.adopt(client)
+
+    @property
     def silent_polls(self) -> int:
         """Number of consecutive polls the device did not answer.
 
@@ -464,14 +482,12 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
     @property
     def source_port(self) -> int | None:
         """Return the UDP source port the device currently answers."""
-        manager = self._client_manager
-        return manager.source_port if manager is not None else None
+        return self.session.source_port
 
     @property
     def source_port_history(self) -> tuple[int, ...]:
         """Return the source ports used by the shared client, oldest first."""
-        manager = self._client_manager
-        return manager.source_port_history if manager is not None else ()
+        return self.session.source_port_history
 
     def _pending_manual_slots(self) -> tuple[MarstekManualSlot, ...] | None:
         """The schedule a just-acknowledged write asked for, while it leads.
@@ -715,20 +731,16 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
     ) -> float | None:
         """Read the device clock, and write it when a correction is due.
 
-        Both exchanges are serialised against polls with the coordinator's
-        device lock and the quiet gap, exactly like a control write, so a poll
-        cannot land inside the round or right before the command.
+        Both exchanges are serialised against polls with the session's lock
+        and the quiet gap, exactly like a control write, so a poll cannot land
+        inside the round or right before the command.
         """
         if self._time_method_supported is False:
             raise MarstekMethodNotSupported(self.device_ip, "Time.Get")
-        async with self._device_lock:
-            await self._async_wait_quiet_gap()
-            try:
-                device_time = await self.udp_client.get_device_time(
-                    self.device_ip, port=self.device_port
-                )
-            finally:
-                self._last_exchange_at = monotonic()
+        async with self.session.locked():
+            device_time = await self.session.request(
+                self.udp_client.get_device_time, self.device_ip, port=self.device_port
+            )
             self._time_method_supported = True
             offset = self._store_device_time(device_time)
 
@@ -736,18 +748,15 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
                 self.async_update_listeners()
                 return offset
 
-            await self._async_wait_quiet_gap()
             # Naive local wall clock: Time.Set has no timezone field, so the
             # device stores exactly these fields and schedules against them.
             local_now = dt_util.now().replace(tzinfo=None)
-            try:
-                await self.udp_client.set_device_time(
-                    self.device_ip,
-                    local_now,
-                    port=self.device_port,
-                )
-            finally:
-                self._last_exchange_at = monotonic()
+            await self.session.request(
+                self.udp_client.set_device_time,
+                self.device_ip,
+                local_now,
+                port=self.device_port,
+            )
             _LOGGER.info(
                 "Set the clock of %s to %s (was %+.0f s off)",
                 self.device_ip,
@@ -759,13 +768,11 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             # second between measuring the offset and sending the command
             # shows up here.
             try:
-                await self._async_wait_quiet_gap()
-                try:
-                    device_time = await self.udp_client.get_device_time(
-                        self.device_ip, port=self.device_port
-                    )
-                finally:
-                    self._last_exchange_at = monotonic()
+                device_time = await self.session.request(
+                    self.udp_client.get_device_time,
+                    self.device_ip,
+                    port=self.device_port,
+                )
             except (TimeoutError, OSError, TypeError, MarstekTimeError) as err:
                 # The write was acknowledged, so the clock is correct within
                 # the second it took to send it.
@@ -986,7 +993,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         finally:
             # The first refresh follows setup immediately; without this it
             # would send its first request inside the quiet gap.
-            self._last_exchange_at = monotonic()
+            self.session.note_exchange()
 
         if not device_info.stable_id:
             raise UpdateFailed(
@@ -1020,21 +1027,6 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
 
         self.device_info = device_info
         await self._async_setup_time_sync()
-
-    async def _async_wait_quiet_gap(self) -> None:
-        """Wait out the device's quiet gap before the next request.
-
-        The device handles one request at a time and silently drops a request
-        that arrives while the previous one is still being completed, so every
-        exchange has to be at least :data:`DEVICE_QUIET_GAP` after the previous
-        one. Callers hold :attr:`_device_lock`, which is what makes the check
-        and the request that follows it atomic: no poll can slip in between.
-        """
-        if self._last_exchange_at is None:
-            return
-        remaining = DEVICE_QUIET_GAP - (monotonic() - self._last_exchange_at)
-        if remaining > 0:
-            await asyncio.sleep(remaining)
 
     def adopt_client(self, client: MarstekUDPClient) -> None:
         """Poll through a newly bound client after the manager rebound it.
@@ -1141,7 +1133,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         recovered. The policy and its numbers are documented on the
         ``REBIND_*`` constants.
         """
-        manager = self._client_manager
+        manager = self.session.manager
         if manager is None or silent_polls < REBIND_AFTER_SILENT_POLLS:
             return False
 
@@ -1210,16 +1202,13 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         """
         for attempt in range(1, REBIND_PROBE_ATTEMPTS + 1):
             try:
-                async with self._device_lock:
-                    await self._async_wait_quiet_gap()
-                    try:
-                        await self.udp_client.get_device_info(
-                            self.device_ip,
-                            port=self.device_port,
-                            timeout=REBIND_PROBE_TIMEOUT,
-                        )
-                    finally:
-                        self._last_exchange_at = monotonic()
+                async with self.session.locked():
+                    await self.session.request(
+                        self.udp_client.get_device_info,
+                        self.device_ip,
+                        port=self.device_port,
+                        timeout=REBIND_PROBE_TIMEOUT,
+                    )
             except (TimeoutError, OSError, TypeError) as err:
                 _LOGGER.log(
                     logging.WARNING
@@ -1568,20 +1557,15 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         force_extras = self._force_extras or previous is None
 
         try:
-            async with self._device_lock:
-                await self._async_wait_quiet_gap()
-                try:
-                    data = await self.udp_client.get_device_status(
-                        self.device_ip,
-                        port=self.device_port,
-                        previous_data=previous,
-                        include_pv=self.device_info.device_type in PV_DEVICE_TYPES,
-                        force_extras=force_extras,
-                    )
-                finally:
-                    # Measured from the end of the exchange: the round's last
-                    # reply is the one the device's quiet gap counts from.
-                    self._last_exchange_at = monotonic()
+            async with self.session.locked():
+                data = await self.session.request(
+                    self.udp_client.get_device_status,
+                    self.device_ip,
+                    port=self.device_port,
+                    previous_data=previous,
+                    include_pv=self.device_info.device_type in PV_DEVICE_TYPES,
+                    force_extras=force_extras,
+                )
         except MarstekNoResponse:
             if self._polling_paused():
                 # The client raises before sending anything while a write
@@ -1799,17 +1783,13 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         """
 
         async def write_and_read_back() -> None:
-            async with self._device_lock:
+            async with self.session.locked():
                 # The gap and the command are one critical section: a poll that
                 # ends mid-wait would otherwise reset the clock and the write
                 # would leave right after its last reply, inside the device's
                 # quiet gap, where it is dropped without an error.
-                await self._async_wait_quiet_gap()
                 before = self._control_value(key)
-                try:
-                    await action()
-                finally:
-                    self._last_exchange_at = monotonic()
+                await self.session.request(action)
             self._readback_key = key
             self._readback_before = before
             self._readback_attempts = 0

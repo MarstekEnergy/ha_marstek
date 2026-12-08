@@ -81,7 +81,7 @@ def coordinator(
 ) -> MarstekDataUpdateCoordinator:
     """A coordinator whose device silently drops every poll."""
     # No real quiet-gap sleeps: the probe would otherwise wait 0.8 s per poll.
-    monkeypatch.setattr("custom_components.marstek.coordinator.DEVICE_QUIET_GAP", 0.0)
+    monkeypatch.setattr("custom_components.marstek.session.DEVICE_QUIET_GAP", 0.0)
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="rebind-device",

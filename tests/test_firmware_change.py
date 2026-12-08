@@ -61,7 +61,7 @@ def coordinator(hass: HomeAssistant) -> MarstekDataUpdateCoordinator:
     coordinator.device_info = _device_info(1513)
     coordinator.data = SimpleNamespace()
     # No quiet-gap sleep: these tests are about the follow-up, not the wire.
-    coordinator._last_exchange_at = None
+    coordinator.session.last_exchange_at = None
     return coordinator
 
 
