@@ -1,5 +1,6 @@
 """Constants for the Marstek integration."""
 
+from datetime import timedelta
 from typing import Final
 
 # Re-exported from the library: the DOD bounds feed the number entity so its
@@ -17,6 +18,10 @@ from aiomarstek import (
 )
 
 DOMAIN: Final = "marstek"
+
+# Normal polling interval. The rebind cooldown slows a device that ignores every
+# new source port to REBIND_BACKOFF_INTERVAL; a successful poll restores this.
+SCAN_INTERVAL: Final = timedelta(seconds=30)
 
 CONF_BLE_MAC: Final = "ble_mac"
 CONF_DEVICE_TYPE: Final = "device_type"

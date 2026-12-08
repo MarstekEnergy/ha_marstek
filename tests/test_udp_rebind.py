@@ -21,19 +21,20 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.marstek.const import DOMAIN
-from custom_components.marstek.coordinator import (
+from custom_components.marstek.connection_recovery import (
     ISSUE_CONNECTION_LOST,
     ISSUE_REBIND_EXHAUSTED,
-    MAX_SILENT_POLLS,
     REBIND_AFTER_SILENT_POLLS,
     REBIND_BACKOFF_INTERVAL,
     REBIND_DAILY_LIMIT,
     REBIND_MAX_ATTEMPTS,
     REBIND_RETRY_DELAYS,
-    SCAN_INTERVAL,
-    MarstekDataUpdateCoordinator,
     entry_issue_id,
+)
+from custom_components.marstek.const import DOMAIN, SCAN_INTERVAL
+from custom_components.marstek.coordinator import (
+    MAX_SILENT_POLLS,
+    MarstekDataUpdateCoordinator,
 )
 from custom_components.marstek.helpers import (
     MarstekUDPClientManager,
@@ -102,7 +103,7 @@ def coordinator(
 def reachable(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """Default the ICMP gate to "the device is up"."""
     pinger = AsyncMock(return_value=True)
-    monkeypatch.setattr("custom_components.marstek.coordinator.async_ping_host", pinger)
+    monkeypatch.setattr("custom_components.marstek.connection_recovery.async_ping_host", pinger)
     return pinger
 
 
@@ -199,11 +200,11 @@ async def test_failed_probe_waits_thirty_minutes_then_two_hours(
     )
 
     # One second before the deadline the socket is left alone.
-    coordinator._next_rebind_at = dt_util.utcnow() + timedelta(seconds=1)
+    coordinator.recovery._next_rebind_at = dt_util.utcnow() + timedelta(seconds=1)
     await _silent_polls(coordinator, 1)
     manager.async_rebind.assert_awaited_once()
 
-    coordinator._next_rebind_at = dt_util.utcnow() - timedelta(seconds=1)
+    coordinator.recovery._next_rebind_at = dt_util.utcnow() - timedelta(seconds=1)
     await _silent_polls(coordinator, 1)
     assert manager.async_rebind.await_count == 2
     assert coordinator.next_rebind_at == (
@@ -221,7 +222,7 @@ async def test_third_failure_pauses_rebinding_and_slows_polling(
     await _silent_polls(coordinator, REBIND_AFTER_SILENT_POLLS)
 
     for _ in range(REBIND_MAX_ATTEMPTS - 1):
-        coordinator._next_rebind_at = dt_util.utcnow() - timedelta(seconds=1)
+        coordinator.recovery._next_rebind_at = dt_util.utcnow() - timedelta(seconds=1)
         await _silent_polls(coordinator, 1)
 
     assert manager.async_rebind.await_count == REBIND_MAX_ATTEMPTS
@@ -244,12 +245,12 @@ async def test_third_failure_pauses_rebinding_and_slows_polling(
 
     # Inside the pause nothing happens, even far past the silent threshold.
     manager.async_rebind.reset_mock()
-    coordinator._next_rebind_at = None
+    coordinator.recovery._next_rebind_at = None
     await _silent_polls(coordinator, 1)
     manager.async_rebind.assert_not_awaited()
 
     # Once the pause expires a fresh episode is allowed.
-    coordinator._rebind_cooldown_until = dt_util.utcnow() - timedelta(seconds=1)
+    coordinator.recovery._rebind_cooldown_until = dt_util.utcnow() - timedelta(seconds=1)
     await _silent_polls(coordinator, 1)
     manager.async_rebind.assert_awaited_once()
     assert coordinator.rebind_attempts == 1
@@ -273,8 +274,8 @@ async def test_daily_limit_stops_rebinding(
 ) -> None:
     """Six rebinds in 24 hours is the ceiling, whatever the pauses allow."""
     now = dt_util.utcnow()
-    coordinator._rebind_times = [now - timedelta(hours=index) for index in range(6)]
-    assert len(coordinator._rebind_times) == REBIND_DAILY_LIMIT
+    coordinator.recovery._rebind_times = [now - timedelta(hours=index) for index in range(6)]
+    assert len(coordinator.recovery._rebind_times) == REBIND_DAILY_LIMIT
 
     await _silent_polls(coordinator, REBIND_AFTER_SILENT_POLLS)
 
@@ -296,7 +297,7 @@ async def test_a_successful_poll_clears_the_budget(
 
     assert await coordinator._async_update_data() is status
     assert coordinator.rebind_attempts == 0
-    assert coordinator._rebind_times == []
+    assert coordinator.recovery._rebind_times == []
     assert coordinator.next_rebind_at is None
     assert coordinator.update_interval == SCAN_INTERVAL
 
@@ -307,9 +308,9 @@ async def test_manual_reconnect_resets_the_pause(
     hass: HomeAssistant,
 ) -> None:
     """The service path clears the budget, the pause and the Repairs issue."""
-    coordinator._rebind_cooldown_until = dt_util.utcnow() + timedelta(hours=6)
-    coordinator._raise_rebind_issue("test episode")
-    coordinator._rebind_attempts = 3
+    coordinator.recovery._rebind_cooldown_until = dt_util.utcnow() + timedelta(hours=6)
+    coordinator.recovery.raise_rebind_issue("test episode")
+    coordinator.recovery._rebind_attempts = 3
     coordinator.update_interval = REBIND_BACKOFF_INTERVAL
     assert _issue(hass, coordinator.config_entry.entry_id, ISSUE_REBIND_EXHAUSTED)
 
@@ -480,7 +481,7 @@ async def test_outage_check_names_an_offline_device(
 ) -> None:
     """A failed ICMP check wins over any reply accounting."""
     monkeypatch.setattr(
-        "custom_components.marstek.coordinator.async_ping_host",
+        "custom_components.marstek.connection_recovery.async_ping_host",
         AsyncMock(return_value=False),
     )
     coordinator.udp_client.get_stats = MagicMock(
@@ -600,8 +601,8 @@ async def test_recovery_withdraws_a_persisted_issue(
         translation_key=ISSUE_REBIND_EXHAUSTED,
         translation_placeholders={"host": DEVICE_IP},
     )
-    assert coordinator._connection_issue_raised is False
-    assert coordinator._rebind_issue_raised is False
+    assert coordinator.recovery._connection_issue_raised is False
+    assert coordinator.recovery._rebind_issue_raised is False
 
     coordinator.udp_client.get_device_status = AsyncMock(return_value=coordinator.data)
     await coordinator._async_update_data()
@@ -615,7 +616,7 @@ async def test_unload_withdraws_both_issues(
 ) -> None:
     """Removing the entry must not leave a repair that nothing can clear."""
     entry_id = coordinator.config_entry.entry_id
-    coordinator._raise_connection_issue(
+    coordinator.recovery.raise_connection_issue(
         {
             "checked_at": "2026-12-07T10:00:00+00:00",
             "layer": "device_offline",

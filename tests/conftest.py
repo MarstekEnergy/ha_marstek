@@ -45,6 +45,6 @@ def no_real_icmp(monkeypatch: pytest.MonkeyPatch) -> None:
     different ICMP outcome patch this themselves.
     """
     monkeypatch.setattr(
-        "custom_components.marstek.coordinator.async_ping_host",
+        "custom_components.marstek.connection_recovery.async_ping_host",
         AsyncMock(return_value=True),
     )
