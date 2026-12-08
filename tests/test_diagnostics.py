@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from homeassistant.const import CONF_HOST
@@ -145,3 +145,80 @@ async def test_diagnostics_explain_a_stuck_udp_session(hass: HomeAssistant) -> N
     }
     assert result["connection_health"]["last_check"]["layer"] == "protocol"
     assert result["connection_health"]["reply_stats"]["id_mismatch"] == 17
+
+
+async def test_diagnostics_keep_the_documented_snapshot_shape(
+    hass: HomeAssistant,
+) -> None:
+    """The section and key order stays fixed so reports stay comparable.
+
+    Every section is built from the coordinator's read-only view, so the
+    download cannot start a poll, a rebind or a write; these keys are the
+    contract support reads back.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_HOST: "192.168.1.50"})
+    entry.add_to_hass(hass)
+    entry.runtime_data = SimpleNamespace(
+        device_info=None,
+        data=None,
+        last_exception=None,
+        last_update_success=True,
+        silent_polls=0,
+        update_interval=timedelta(seconds=30),
+        source_port=None,
+        source_port_history=(),
+        rebind_attempts=0,
+        rebind_total=0,
+        last_rebind_at=None,
+        last_rebind_reason=None,
+        next_rebind_at=None,
+        rebind_cooldown_until=None,
+        connection_health=None,
+        time_sync_mode="off",
+        time_method_supported=None,
+        device_time=None,
+        device_time_offset=None,
+        unsupported_methods=frozenset(),
+        reply_stats=lambda: None,
+    )
+
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert list(result) == [
+        "entry",
+        "device_info",
+        "status",
+        "polling",
+        "udp",
+        "connection_health",
+        "clock",
+        "capabilities",
+        "versions",
+    ]
+    assert list(result["polling"]) == [
+        "last_update_success",
+        "silent_polls",
+        "max_silent_polls",
+        "update_interval_seconds",
+        "last_exception_type",
+        "last_exception_translation_key",
+    ]
+    assert list(result["udp"]) == [
+        "source_port",
+        "source_port_history",
+        "rebind_attempts",
+        "rebind_total",
+        "last_rebind_at",
+        "last_rebind_reason",
+        "next_rebind_at",
+        "cooldown_until",
+    ]
+    assert list(result["clock"]) == [
+        "sync_mode",
+        "time_method_supported",
+        "device_time",
+        "offset_seconds",
+    ]
+    assert list(result["capabilities"]) == ["unsupported_methods"]
+    assert result["polling"]["update_interval_seconds"] == 30.0
+    assert result["connection_health"] is None

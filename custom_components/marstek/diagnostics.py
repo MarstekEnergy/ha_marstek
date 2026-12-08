@@ -9,6 +9,11 @@ connection, polling and parsing failures the coordinator already handles
 (silent polls, IP reassignment, unsupported device types, a clock that cannot
 be read or set).
 
+Everything the download reports about a running device comes from one
+read-only view of the coordinator (:class:`_CoordinatorView`); the section
+builders below only read it, so a download can never disturb the poll loop and
+the JSON keys stay in one place.
+
 MarstekDeviceInfo and MarstekDeviceStatus are frozen, slotted dataclasses,
 so they are serialized with dataclasses.asdict before redaction. The status
 payload holds only measurements (battery, power, PV, temperatures) and is not
@@ -35,10 +40,11 @@ replies are arriving and being dropped or not arriving at all.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
+from typing import Any, Protocol
 
+from aiomarstek import MarstekDeviceInfo, MarstekDeviceStatus
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant
@@ -82,9 +88,178 @@ TO_REDACT: set[str] = {
 }
 
 
+class _CoordinatorView(Protocol):
+    """The read-only surface the diagnostics snapshot consumes.
+
+    Declaring it here keeps the download to the coordinator's public,
+    read-only properties: the snapshot cannot change polling state, start a
+    rebind or write anything to the device.
+    """
+
+    @property
+    def device_info(self) -> MarstekDeviceInfo:
+        """Return the static information read during setup."""
+
+    @property
+    def data(self) -> MarstekDeviceStatus | None:
+        """Return the last status the poll received."""
+
+    @property
+    def last_exception(self) -> BaseException | None:
+        """Return the failure of the last unsuccessful poll."""
+
+    @property
+    def last_update_success(self) -> bool:
+        """Return whether the last poll succeeded."""
+
+    @property
+    def silent_polls(self) -> int:
+        """Return the number of consecutive polls the device did not answer."""
+
+    @property
+    def update_interval(self) -> timedelta | None:
+        """Return the current poll interval."""
+
+    @property
+    def source_port(self) -> int | None:
+        """Return the UDP source port the device currently answers."""
+
+    @property
+    def source_port_history(self) -> tuple[int, ...]:
+        """Return the UDP source ports used so far, oldest first."""
+
+    @property
+    def rebind_attempts(self) -> int:
+        """Return how many rebinds this silent episode has spent."""
+
+    @property
+    def rebind_total(self) -> int:
+        """Return how many automatic rebinds this device has triggered."""
+
+    @property
+    def last_rebind_at(self) -> datetime | None:
+        """Return when the automatic rebind last ran, if it ever did."""
+
+    @property
+    def last_rebind_reason(self) -> str | None:
+        """Return why the automatic rebind last ran."""
+
+    @property
+    def next_rebind_at(self) -> datetime | None:
+        """Return when the next automatic rebind is due, if one is pending."""
+
+    @property
+    def rebind_cooldown_until(self) -> datetime | None:
+        """Return when automatic rebinding is allowed again after a pause."""
+
+    @property
+    def connection_health(self) -> dict[str, Any] | None:
+        """Return the last outage verdict, or None while the device answers."""
+
+    @property
+    def time_sync_mode(self) -> str:
+        """Return the configured clock sync mode."""
+
+    @property
+    def time_method_supported(self) -> bool | None:
+        """Return whether the firmware answers Time.Get, or None if unknown."""
+
+    @property
+    def device_time(self) -> datetime | None:
+        """Return the last clock reading of the device."""
+
+    @property
+    def device_time_offset(self) -> float | None:
+        """Return the device clock minus Home Assistant local time."""
+
+    @property
+    def unsupported_methods(self) -> frozenset[str]:
+        """Return the commands the device answered as unsupported."""
+
+    def reply_stats(self) -> dict[str, Any] | None:
+        """Return the live UDP reply counters of this device."""
+
+
 def _isoformat(value: datetime | None) -> str | None:
     """Return a datetime as an ISO string, or None when it is unset."""
     return value.isoformat(timespec="seconds") if value is not None else None
+
+
+def _device_snapshot(
+    view: _CoordinatorView,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Return the cached device info and the last status, when they exist."""
+    device_info = (
+        asdict(view.device_info)
+        if getattr(view, "device_info", None) is not None
+        else None
+    )
+    status = asdict(view.data) if view.data is not None else None
+    return device_info, status
+
+
+def _polling_snapshot(view: _CoordinatorView) -> dict[str, Any]:
+    """Return the polling health, without any raw exception text."""
+    last_exc = view.last_exception
+    return {
+        "last_update_success": view.last_update_success,
+        "silent_polls": view.silent_polls,
+        "max_silent_polls": MAX_SILENT_POLLS,
+        "update_interval_seconds": (
+            view.update_interval.total_seconds() if view.update_interval else None
+        ),
+        "last_exception_type": type(last_exc).__name__ if last_exc else None,
+        "last_exception_translation_key": getattr(last_exc, "translation_key", None),
+    }
+
+
+def _udp_snapshot(view: _CoordinatorView) -> dict[str, Any]:
+    """Return the UDP session and automatic-rebind bookkeeping."""
+    return {
+        "source_port": view.source_port,
+        "source_port_history": list(view.source_port_history),
+        "rebind_attempts": view.rebind_attempts,
+        "rebind_total": view.rebind_total,
+        "last_rebind_at": _isoformat(view.last_rebind_at),
+        "last_rebind_reason": view.last_rebind_reason,
+        "next_rebind_at": _isoformat(view.next_rebind_at),
+        "cooldown_until": _isoformat(view.rebind_cooldown_until),
+    }
+
+
+def _connection_snapshot(view: _CoordinatorView) -> dict[str, Any] | None:
+    """Return the outage verdict and the live reply counters, when known.
+
+    The verdict is computed once, when the device crossed the unavailability
+    threshold; the counters are read live so a download taken mid-episode
+    still shows replies arriving (or not).
+    """
+    last_check = getattr(view, "connection_health", None)
+    stats_getter = getattr(view, "reply_stats", None)
+    reply_stats = stats_getter() if callable(stats_getter) else None
+    if last_check is None and reply_stats is None:
+        return None
+    return {"last_check": last_check, "reply_stats": reply_stats}
+
+
+def _clock_snapshot(view: _CoordinatorView) -> dict[str, Any]:
+    """Return the device clock reading, its offset and the sync mode."""
+    device_time = view.device_time
+    return {
+        "sync_mode": view.time_sync_mode,
+        "time_method_supported": view.time_method_supported,
+        "device_time": (
+            device_time.isoformat(timespec="seconds")
+            if device_time is not None
+            else None
+        ),
+        "offset_seconds": view.device_time_offset,
+    }
+
+
+def _capabilities_snapshot(view: _CoordinatorView) -> dict[str, Any]:
+    """Return the commands the firmware answered as unsupported."""
+    return {"unsupported_methods": sorted(view.unsupported_methods)}
 
 
 async def async_get_config_entry_diagnostics(
@@ -120,59 +295,12 @@ async def async_get_config_entry_diagnostics(
     clock: dict[str, Any] | None = None
     capabilities: dict[str, Any] | None = None
     if coordinator is not None:
-        if getattr(coordinator, "device_info", None) is not None:
-            device_info = asdict(coordinator.device_info)
-        if coordinator.data is not None:
-            status = asdict(coordinator.data)
-        last_exc = coordinator.last_exception
-        polling = {
-            "last_update_success": coordinator.last_update_success,
-            "silent_polls": coordinator.silent_polls,
-            "max_silent_polls": MAX_SILENT_POLLS,
-            "update_interval_seconds": (
-                coordinator.update_interval.total_seconds()
-                if coordinator.update_interval
-                else None
-            ),
-            "last_exception_type": type(last_exc).__name__ if last_exc else None,
-            "last_exception_translation_key": getattr(
-                last_exc, "translation_key", None
-            ),
-        }
-        udp = {
-            "source_port": coordinator.source_port,
-            "source_port_history": list(coordinator.source_port_history),
-            "rebind_attempts": coordinator.rebind_attempts,
-            "rebind_total": coordinator.rebind_total,
-            "last_rebind_at": _isoformat(coordinator.last_rebind_at),
-            "last_rebind_reason": coordinator.last_rebind_reason,
-            "next_rebind_at": _isoformat(coordinator.next_rebind_at),
-            "cooldown_until": _isoformat(coordinator.rebind_cooldown_until),
-        }
-        # The outage verdict is computed once, when the device crossed the
-        # unavailability threshold; the counters are read live so a download
-        # taken mid-episode still shows replies arriving (or not).
-        last_check = getattr(coordinator, "connection_health", None)
-        stats_getter = getattr(coordinator, "reply_stats", None)
-        reply_stats = stats_getter() if callable(stats_getter) else None
-        if last_check is not None or reply_stats is not None:
-            connection_health = {
-                "last_check": last_check,
-                "reply_stats": reply_stats,
-            }
-        clock = {
-            "sync_mode": coordinator.time_sync_mode,
-            "time_method_supported": coordinator.time_method_supported,
-            "device_time": (
-                coordinator.device_time.isoformat(timespec="seconds")
-                if coordinator.device_time is not None
-                else None
-            ),
-            "offset_seconds": coordinator.device_time_offset,
-        }
-        capabilities = {
-            "unsupported_methods": sorted(coordinator.unsupported_methods),
-        }
+        device_info, status = _device_snapshot(coordinator)
+        polling = _polling_snapshot(coordinator)
+        udp = _udp_snapshot(coordinator)
+        connection_health = _connection_snapshot(coordinator)
+        clock = _clock_snapshot(coordinator)
+        capabilities = _capabilities_snapshot(coordinator)
 
     versions: dict[str, Any] = {}
     try:
