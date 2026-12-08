@@ -20,18 +20,37 @@ A [Home Assistant](https://www.home-assistant.io) integration for [Marstek Energ
 - Grid power, off-grid power and CT phase powers (A/B/C)
 - Charge and discharge permission flags; device connectivity status
 - WiFi signal strength, SSID and IP address (diagnostic, disabled by default)
+- Device clock offset from Home Assistant (diagnostic)
+- Fault flags reported by the device: EMS, BMS, inverter and MPPT (only on firmware that answers `Err.Get`)
 - Per-input PV power, voltage, current and state (Venus A/D)
 - Lifetime energy counters (PV, grid charge/discharge, load)
 
 ### Control
 
-- Switch the operating mode between Auto and UPS.
+- Select the operating mode: Auto, Manual or UPS.
 - Set the discharge depth (DOD), 30–88 %.
 - Set the maximum grid charge/discharge power version.
 - Bluetooth lock switch.
 - Front-panel LED switch.
+- Write Home Assistant local time to the device clock.
 
 All communication stays on your local network; no cloud account is required.
+
+### Firmware differences
+
+Older firmware answers some documented methods with *method not found*
+(`Err.Get` on some Venus A builds, for example). The integration takes that
+answer as final only: the related entities are not created, the **Device Time**
+row stays visible but disabled, and the download diagnostics list the methods
+under `capabilities`. A timeout, a malformed reply or a missing field is never
+treated as "unsupported", so a weak Wi-Fi link cannot silently hide a control.
+Nothing is inferred from version numbers; after a firmware update, reload the
+integration so the entities are created again. The panel follows the same
+verdicts: without `Sys.GetInfo`, Work Mode, Depth of Discharge, Maximum Charge
+Power and Maximum Grid Power open a notice saying the firmware does not support
+that setting instead of a sheet, because those sheets are built from readings
+that method provides (the Manual schedule, DOD and power-version values). The
+Notifications settings and the rest of the panel keep working.
 
 ## Prerequisites
 
@@ -74,6 +93,34 @@ directory of your Home Assistant configuration and restart.
 The device must expose a stable MAC address. A static IP (or DHCP
 reservation) is recommended for long-term reliability.
 
+### Device clock
+
+The device keeps its own clock, and that clock decides when its Manual time
+slots run and when its daily energy counters roll over. It normally gets the
+time from the cloud, so no configuration is needed.
+
+If the device cannot reach a time source (an offline LAN) or missed a
+daylight-saving switch, pick a clock mode from the Marstek panel: open the
+device page, tap the **Device Time** row in *Device Settings* and choose one of:
+
+| Mode | Behaviour |
+| --- | --- |
+| *Off* (default) | The integration never writes the clock. |
+| *On startup and reconnect* | Reads the clock when the entry loads and writes it back when it is more than 60 s off. |
+| *Daily at 03:00* | The same check every day, which also covers daylight-saving changes. |
+
+`Time.Set` has no time-zone field: the integration writes Home Assistant local
+wall-clock time, so only enable a correction when Home Assistant and the device
+run in the same time zone. An offset that is a whole number of hours and at
+least 2 h is treated as a time-zone difference rather than drift, logged, and
+left alone by the automatic syncs. The **Sync now** button in the same sheet
+always writes the clock, even in that case, and the diagnostic *Device clock
+offset* sensor shows the current difference.
+
+If the firmware does not answer `Time.Get`, the row stays in the sheet but is
+greyed out with *Not supported by this firmware*; no clock read or write is
+attempted.
+
 ## Services
 
 Once a device is configured, the following services are available. Services
@@ -85,9 +132,20 @@ select multiple entities, areas or devices at once.
 | `marstek.set_mode` | Switch the operating mode (Auto/UPS) |
 | `marstek.set_dod` | Set the discharge depth (30–88) |
 | `marstek.set_power_version` | Set the max charge/discharge power version |
+| `marstek.set_manual_schedule` | Replace the Manual-mode time schedule |
+| `marstek.set_time_sync_mode` | Choose when Home Assistant may correct the device clock |
+| `marstek.reconnect` | Replace the UDP socket so the device sees a new source port |
 
 Most actions are also available as regular entities (select, number, switch)
 so they can be used in automations and dashboards.
+
+A Marstek device can stop answering one source port while it still answers
+ping and every other port; its firmware keeps the old session. Home Assistant
+polls over one shared UDP socket and, after six consecutive silent polls,
+replaces it with one bound to a new local port (at most three attempts per
+outage, six in 24 hours). If the new port is ignored too, polling slows down
+and a notification asks you to power-cycle the device. `marstek.reconnect`
+runs that step immediately, for example right after the device restarted.
 
 ## Security considerations
 
@@ -133,7 +191,7 @@ so the downloaded file is safe to attach to a bug report.
 ## Known limitations
 
 - Enabling the local API in the Marstek app may disable some built-in app features to avoid command conflicts.
-- The operating mode can only be set to Auto or UPS. AI, Manual schedules and Passive mode are configured in the Marstek app and are read-only here.
+- The operating mode can be set to Auto, Manual or UPS. AI and Passive mode are configured in the Marstek app and are read-only here; a Manual schedule is written through the `set_manual_schedule` service or the panel.
 
 ## Acknowledgements
 
