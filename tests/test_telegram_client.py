@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.marstek.telegram.client import (
     TelegramApiError,
     TelegramClient,
+    redact_proxy,
 )
 from custom_components.marstek.telegram.const import TELEGRAM_API
 
@@ -159,7 +160,14 @@ async def test_non_json_reply_without_a_body(hass: HomeAssistant) -> None:
 
 @pytest.mark.parametrize(
     ("proxy", "route"),
-    [("", "directly"), ("http://10.0.0.2:3128", "via http://10.0.0.2:3128")],
+    [
+        ("", "directly"),
+        ("http://10.0.0.2:3128", "via http://10.0.0.2:3128"),
+        (
+            "http://user:secret@10.0.0.2:3128",
+            "via http://10.0.0.2:3128",
+        ),
+    ],
 )
 async def test_a_timeout_names_the_route(
     hass: HomeAssistant, proxy: str, route: str
@@ -174,6 +182,88 @@ async def test_a_timeout_names_the_route(
 
     assert "timed out" in err.value.description
     assert route in err.value.description
+    assert "secret" not in err.value.description
+    assert "user@" not in err.value.description
+
+
+def test_redact_proxy_drops_userinfo() -> None:
+    """A proxy URL in an error is reduced to scheme://host:port."""
+    assert redact_proxy("http://user:secret@10.0.0.2:3128") == "http://10.0.0.2:3128"
+    assert redact_proxy("http://10.0.0.2:3128") == "http://10.0.0.2:3128"
+    assert redact_proxy("plain text") == "plain text"
+
+
+async def test_client_redacts_its_token_from_errors(hass: HomeAssistant) -> None:
+    """A token echoed by an error never survives into the description."""
+    client = _client(hass)
+
+    # With the bot URL prefix...
+    assert (
+        client._redact(f"cannot reach {TELEGRAM_API}/bot{TOKEN}/getUpdates")
+        == "cannot reach https://api.telegram.org/bot***/getUpdates"
+    )
+    # ...and bare, without the prefix.
+    assert client._redact(f"retry {TOKEN} later") == "retry *** later"
+
+
+async def test_connection_errors_mask_proxy_credentials(hass: HomeAssistant) -> None:
+    """An aiohttp error echoing the proxy URL leaks no credentials either."""
+    client = _with_session(
+        _client(hass, proxy="http://user:secret@10.0.0.2:3128"),
+        _Session(
+            None,
+            error=aiohttp.ClientError("cannot reach http://user:secret@10.0.0.2:3128"),
+        ),
+    )
+
+    with pytest.raises(TelegramApiError) as err:
+        await client.async_get_me()
+
+    assert err.value.description.startswith("connection failed")
+    assert "secret" not in err.value.description
+
+
+async def test_api_error_text_is_redacted(hass: HomeAssistant) -> None:
+    """Rejection bodies and descriptions go through the same redaction."""
+    client = _with_session(
+        _client(hass),
+        _Session(
+            _Response(
+                502,
+                invalid_json=True,
+                text=f"upstream refused bot{TOKEN}/sendMessage",
+            )
+        ),
+    )
+
+    with pytest.raises(TelegramApiError) as err:
+        await client.async_get_me()
+
+    assert err.value.description == "upstream refused bot***/sendMessage"
+
+
+async def test_body_is_redacted_before_it_is_truncated(hass: HomeAssistant) -> None:
+    """A token cut in half by the 200-char cap must not leak."""
+    client = _with_session(
+        _client(hass),
+        _Session(
+            _Response(
+                502,
+                invalid_json=True,
+                # The token starts at char 195, so a truncate-first order
+                # would keep "bot123456:" as a meaningless fragment.
+                text="x" * 195 + f"bot{TOKEN}/sendMessage" + "y" * 100,
+            )
+        ),
+    )
+
+    with pytest.raises(TelegramApiError) as err:
+        await client.async_get_me()
+
+    assert len(err.value.description) <= 200
+    assert "123456" not in err.value.description
+    # The masked prefix made it through the cap (here cut to "bot**").
+    assert "bot" in err.value.description
 
 
 async def test_connection_errors_are_wrapped(hass: HomeAssistant) -> None:

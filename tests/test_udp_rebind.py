@@ -8,6 +8,7 @@ budget and the manager that actually replaces the socket.
 from __future__ import annotations
 
 import contextlib
+import logging
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -548,6 +549,31 @@ async def test_outage_check_names_the_host_network_when_nothing_arrives(
     await _silent_polls(coordinator, MAX_SILENT_POLLS)
 
     assert coordinator.connection_health["layer"] == "ha_network"
+
+
+async def test_an_ongoing_outage_warns_only_once(
+    coordinator: MarstekDataUpdateCoordinator,
+    manager: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A device that stays offline must not warn again on every poll.
+
+    Only the poll that crosses ``MAX_SILENT_POLLS`` is news: it raises the
+    Repairs issue. Every later poll repeats the same state and stays at debug,
+    or a long outage of several devices would flood the log.
+    """
+    # The rebind fails, so the silence continues past its own threshold.
+    manager.async_rebind = AsyncMock(return_value=False)
+    caplog.set_level(logging.DEBUG, logger="custom_components.marstek.coordinator")
+
+    await _silent_polls(coordinator, REBIND_AFTER_SILENT_POLLS + 2)
+
+    levels = [
+        record.levelno
+        for record in caplog.records
+        if "marking unavailable" in record.getMessage()
+    ]
+    assert levels == [logging.WARNING] + [logging.DEBUG] * 5
 
 
 async def test_recovery_clears_the_outage_verdict(

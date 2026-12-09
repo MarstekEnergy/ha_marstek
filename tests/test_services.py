@@ -24,14 +24,23 @@ from aiomarstek import (
     MarstekManualSlot,
     MarstekSetError,
 )
+from homeassistant.auth import models as auth_models
+from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+)
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockUser,
+)
 
 from custom_components.marstek import _async_options_updated
 from custom_components.marstek.const import CONF_TIME_SYNC, DOMAIN
@@ -602,6 +611,37 @@ async def test_manual_slots_attribute_hides_deleted_rows(
     live = _manual_slot(0, "08:00", "10:00")
     deleted = _manual_slot(1, "00:00", "00:00", enable=False)
     coordinator.data = _device_schedule(live, deleted)
+
+    assert coordinator.manual_slots == (live,)
+    await coordinator.async_shutdown()
+
+
+async def test_manual_slots_attribute_hides_the_spare_slot(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """The spare ``tim_9`` must never become a table row.
+
+    A VenusE 3.0 reports ``tim_9`` even when the user configured only the nine
+    series; the app never shows it, so the table, the attributes and the write
+    baseline all leave it out, whatever window it carries.
+    """
+    _entry, coordinator = await _loaded_entry(hass, udp_client)
+    live = _manual_slot(3, "00:00", "00:30", week_set=64)
+    spare = _manual_slot(9, "00:00", "23:59", power=-800, enable=False)
+    coordinator.data = _device_schedule(live, spare)
+
+    assert coordinator.manual_slots == (live,)
+    await coordinator.async_shutdown()
+
+
+async def test_manual_slots_attribute_drops_an_enabled_spare_slot(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """An enabled spare is hidden too: the spare is never a row of the table."""
+    _entry, coordinator = await _loaded_entry(hass, udp_client)
+    live = _manual_slot(2, "06:30", "07:00", power=-800)
+    spare = _manual_slot(9, "20:00", "21:00", power=-800, enable=True)
+    coordinator.data = _device_schedule(live, spare)
 
     assert coordinator.manual_slots == (live,)
     await coordinator.async_shutdown()
@@ -1191,3 +1231,182 @@ async def test_reconnect_reports_a_socket_it_cannot_open(
         )
 
     coordinator.async_request_refresh.assert_not_awaited()
+
+
+async def test_restricted_user_cannot_set_mode(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """A policy without control rights is refused before any device write.
+
+    The service handlers are plain ``async_register`` actions, so the
+    framework's entity permission checks do not reach them; a read-only
+    account must still be denied here.
+    """
+    entry, coordinator = await _loaded_entry(hass, udp_client)
+    entity_id = _register_entity(hass, entry)
+    user = MockUser(id="limited", name="Limited").add_to_hass(hass)
+    user.mock_policy({"entities": {"all": {"read": True}}})
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "set_mode",
+            {"entity_id": entity_id, "mode": "ups", "config": {"enable": False}},
+            context=Context(user_id=user.id),
+            blocking=True,
+        )
+
+    udp_client.set_device_mode.assert_not_called()
+    await coordinator.async_shutdown()
+
+
+async def test_scoped_user_controls_only_the_granted_entity(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """A scoped policy passes on the granted device and fails on another."""
+    entry, coordinator = await _loaded_entry(hass, udp_client)
+    granted = _register_entity(hass, entry)
+    other_entry, other_coordinator = await _loaded_entry(
+        hass, udp_client, unique_id="stable-2", host="192.168.1.51"
+    )
+    denied = _register_entity(
+        hass,
+        other_entry,
+        unique_id="stable-2_device_mode_select",
+        object_id="marstek_operating_mode_2",
+    )
+    user = MockUser(id="scoped", name="Scoped").add_to_hass(hass)
+    user.mock_policy(
+        {"entities": {"entity_ids": {granted: {"read": True, "control": True}}}}
+    )
+
+    await hass.services.async_call(
+        DOMAIN,
+        "set_mode",
+        {"entity_id": granted, "mode": "ups", "config": {"enable": False}},
+        context=Context(user_id=user.id),
+        blocking=True,
+    )
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "set_mode",
+            {"entity_id": denied, "mode": "ups", "config": {"enable": False}},
+            context=Context(user_id=user.id),
+            blocking=True,
+        )
+
+    udp_client.set_device_mode.assert_awaited_once()
+    await coordinator.async_shutdown()
+    await other_coordinator.async_shutdown()
+
+
+async def test_restricted_user_area_target_denied_on_marstek_entities(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """An area target is checked on the Marstek entities, not its neighbours."""
+    entry, coordinator = await _loaded_entry(hass, udp_client)
+    marstek_entity_id = _register_entity(hass, entry)
+    foreign = er.async_get(hass).async_get_or_create(
+        domain="light",
+        platform="demo",
+        unique_id="foreign-entity",
+        suggested_object_id="foreign_light",
+    )
+    area = ar.async_get(hass).async_create("Kitchen")
+    er.async_get(hass).async_update_entity(marstek_entity_id, area_id=area.id)
+    er.async_get(hass).async_update_entity(foreign.entity_id, area_id=area.id)
+    user = MockUser(id="limited", name="Limited").add_to_hass(hass)
+    user.mock_policy({"entities": {"all": {"read": True}}})
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "set_dod",
+            {"area_id": area.id, "value": 55},
+            context=Context(user_id=user.id),
+            blocking=True,
+        )
+
+    udp_client.set_dod.assert_not_called()
+    await coordinator.async_shutdown()
+
+
+async def test_userless_automation_calls_stay_trusted(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """Automations carry no user context and keep working unchanged."""
+    entry, coordinator = await _loaded_entry(hass, udp_client)
+    entity_id = _register_entity(hass, entry)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "set_mode",
+        {"entity_id": entity_id, "mode": "ups", "config": {"enable": False}},
+        blocking=True,
+    )
+
+    udp_client.set_device_mode.assert_awaited_once()
+    await coordinator.async_shutdown()
+
+
+async def test_reconnect_requires_an_admin_user(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """Full entity rights do not help: the shared socket rebind is admin-only."""
+    entry, _coordinator = await _loaded_entry(hass, udp_client)
+    entity_id = _register_entity(hass, entry)
+    manager = MagicMock()
+    manager.async_rebind = AsyncMock(return_value=True)
+    hass.data[MARSTEK_UDP_MANAGER] = manager
+    user = MockUser(id="user", name="User").add_to_hass(hass)
+    user.mock_policy({"entities": True})
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "reconnect",
+            {"entity_id": entity_id},
+            context=Context(user_id=user.id),
+            blocking=True,
+        )
+
+    manager.async_rebind.assert_not_called()
+
+
+async def test_reconnect_allows_admins_and_automations(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """An admin user passes the gate and a user-less automation is trusted."""
+    entry, coordinator = await _loaded_entry(hass, udp_client)
+    entity_id = _register_entity(hass, entry)
+    manager = MagicMock()
+    manager.async_rebind = AsyncMock(return_value=True)
+    hass.data[MARSTEK_UDP_MANAGER] = manager
+    coordinator.async_request_refresh = AsyncMock()
+    admin = MockUser(
+        id="admin",
+        name="Admin",
+        groups=[
+            auth_models.Group(
+                id=GROUP_ID_ADMIN, name="Admins", policy={"entities": True}
+            )
+        ],
+    ).add_to_hass(hass)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "reconnect",
+        {"entity_id": entity_id},
+        context=Context(user_id=admin.id),
+        blocking=True,
+    )
+    manager.async_rebind.assert_called_once()
+
+    manager.async_rebind.reset_mock()
+    coordinator.async_request_refresh.reset_mock()
+    await hass.services.async_call(
+        DOMAIN, "reconnect", {"entity_id": entity_id}, blocking=True
+    )
+    manager.async_rebind.assert_called_once()

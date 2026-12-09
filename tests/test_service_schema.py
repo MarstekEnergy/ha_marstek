@@ -294,7 +294,7 @@ def test_build_manual_slots_orders_writes_by_time_num() -> None:
 
 
 def test_manual_schedule_schema_rejects_empty_and_too_many() -> None:
-    """A Manual schedule holds at most eight series plus the spare tim_9 slot."""
+    """A Manual schedule holds at most nine series plus the spare tim_9 slot."""
     with pytest.raises(vol.Invalid):
         service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": []})
     slots = [
@@ -311,8 +311,8 @@ def test_manual_schedule_schema_rejects_empty_and_too_many() -> None:
         service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": slots})
 
 
-def test_manual_schedule_allows_eight_series_plus_spare_slot() -> None:
-    """The tim_9 spare is written back but does not count as a series."""
+def test_manual_schedule_allows_nine_series_plus_spare_slot() -> None:
+    """All nine displayed slots plus the tim_9 spare fit in one write."""
     slots = [
         {
             "time_num": index,
@@ -321,7 +321,7 @@ def test_manual_schedule_allows_eight_series_plus_spare_slot() -> None:
             "week_set": 127,
             "power": 300,
         }
-        for index in range(8)
+        for index in range(9)
     ] + [
         {
             "time_num": 9,
@@ -332,21 +332,5 @@ def test_manual_schedule_allows_eight_series_plus_spare_slot() -> None:
         }
     ]
     validated = service_schema.SET_MANUAL_SCHEDULE_SCHEMA({"slots": slots})
-    assert len(validated["slots"]) == 9
-    assert len(service_schema.build_manual_slots({"slots": slots})) == 9
-
-
-def test_manual_schedule_rejects_a_ninth_counted_series() -> None:
-    """Only slot 9 is exempt, so nine other rows are one series too many."""
-    slots = [
-        {
-            "time_num": index,
-            "start_time": "08:00",
-            "end_time": "09:00",
-            "week_set": 127,
-            "power": 300,
-        }
-        for index in range(9)
-    ]
-    with pytest.raises(vol.Invalid, match="at most 8"):
-        service_schema.build_manual_slots({"slots": slots})
+    assert len(validated["slots"]) == 10
+    assert len(service_schema.build_manual_slots({"slots": slots})) == 10

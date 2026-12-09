@@ -119,7 +119,7 @@ def test_stored_slot_rejects_bad_entries(stored: object) -> None:
 async def test_load_sorts_deduplicates_and_skips_tombstones(coordinator) -> None:
     """Restoring a table applies the same normalisation as a device reply."""
     later = _slot(time_num=3, start="10:00", end="11:00")
-    duplicate = _slot(time_num=9, start="10:00", end="11:00")
+    duplicate = _slot(time_num=4, start="10:00", end="11:00")
     earlier = _slot(time_num=2, start="08:00", end="09:00")
     tombstone = _slot(time_num=1, start="00:00", end="00:00", enable=False)
     coordinator.manual_schedule._store.async_load = AsyncMock(
@@ -140,6 +140,22 @@ async def test_load_sorts_deduplicates_and_skips_tombstones(coordinator) -> None
     # the tombstone the panel left behind is not a rule.
     assert [slot.time_num for slot in coordinator.manual_slots or ()] == [2, 3]
     assert coordinator.manual_schedule._updated == "2026-12-01T10:00:00+00:00"
+
+
+async def test_load_drops_the_spare_slot(coordinator) -> None:
+    """The spare ``tim_9`` is never part of the table, whatever it holds."""
+    spare = _slot(time_num=9, start="00:00", end="23:59", power=-800, enable=False)
+    rule = _slot(time_num=3, start="10:00", end="11:00")
+    coordinator.manual_schedule._store.async_load = AsyncMock(
+        return_value={
+            "slots": [manual_slot_payload(spare), manual_slot_payload(rule)],
+            "updated": "2026-12-01T10:00:00+00:00",
+        }
+    )
+
+    await coordinator.manual_schedule.async_load()
+
+    assert coordinator.manual_slots == (rule,)
 
 
 async def test_load_survives_a_corrupt_store(coordinator) -> None:

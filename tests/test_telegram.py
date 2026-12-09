@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -16,12 +19,7 @@ from custom_components.marstek.telegram.bot import (
 from custom_components.marstek.telegram.chart import (
     _power_axis,
     _time_ticks,
-    hold_resample,
-    integrate_wh,
-    split_by_direction,
     split_by_signed,
-    split_by_status,
-    stabilize_status,
 )
 from custom_components.marstek.telegram.settings import (
     DeviceSettings,
@@ -32,6 +30,17 @@ from custom_components.marstek.telegram.settings import (
     parse_repeat,
     parse_thresholds,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_telegram_storage(hass):
+    """Drop the shared settings file: writes are real now, not in-memory."""
+    path = hass.config.path(".storage", "marstek.telegram")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    yield
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
 
 
 def test_thresholds_defaults_and_disabled_rows() -> None:
@@ -127,56 +136,12 @@ def test_caption_reads_soc_in_time_order() -> None:
     assert lines[2] == "SOC 88% → 84%"
 
 
-def test_hold_resample_carries_last_value() -> None:
-    """A sparse series is held across the window instead of leaving gaps."""
-    points = [(1000.0, 10.0), (4000.0, 20.0)]
-    out = hold_resample(points, 0.0, 6000.0, 1000.0)
-    assert out[0] == (1000.0, 10.0)
-    assert (3000.0, 10.0) in out
-    assert out[-1] == (6000.0, 20.0)
-
-
-def test_stabilize_status_drops_short_flip() -> None:
-    """A status that only holds for one poll does not split the chart."""
-    points = [
-        (0.0, "selling"),
-        (10_000.0, "charging"),
-        (20_000.0, "selling"),
-        (200_000.0, "charging"),
-    ]
-    out = stabilize_status(points, min_hold_ms=90_000)
-    assert [item[1] for item in out] == ["selling", "charging"]
-
-
 def test_split_by_signed_keeps_the_battery_sign() -> None:
     """bat_power is already signed, so the halves are just its signs."""
     power = [(0.0, 500.0), (1000.0, 0.0), (2000.0, -300.0)]
     charge, discharge = split_by_signed(power)
     assert charge == [(0.0, 500.0), (1000.0, 0.0), (2000.0, 0.0)]
     assert discharge == [(0.0, 0.0), (1000.0, 0.0), (2000.0, -300.0)]
-
-
-def test_split_by_status_puts_directions_on_opposite_sides() -> None:
-    """Charge is positive, discharge negative, idle zero."""
-    power = [(0.0, 100.0), (1000.0, 200.0), (2000.0, 300.0)]
-    status = [(0.0, "charging"), (1500.0, "selling")]
-    charge, discharge = split_by_status(power, status)
-    assert charge == [(0.0, 100.0), (1000.0, 200.0), (2000.0, 0.0)]
-    assert discharge == [(0.0, 0.0), (1000.0, 0.0), (2000.0, -300.0)]
-
-
-def test_split_by_direction_uses_ongrid_sign() -> None:
-    """ongrid_power is positive when exporting, so its sign maps to discharge."""
-    power = [(0.0, 100.0), (1000.0, 200.0), (2000.0, 300.0)]
-    direction = [(0.0, -50.0), (1500.0, 50.0)]
-    charge, discharge = split_by_direction(power, direction)
-    assert charge == [(0.0, 100.0), (1000.0, 200.0), (2000.0, 0.0)]
-    assert discharge == [(0.0, 0.0), (1000.0, 0.0), (2000.0, -300.0)]
-
-
-def test_integrate_wh() -> None:
-    """One hour at 1000 W is 1 kWh."""
-    assert integrate_wh([(0.0, 1000.0), (3_600_000.0, 1000.0)]) == pytest.approx(1000.0)
 
 
 def test_power_axis_follows_the_data() -> None:
@@ -379,6 +344,591 @@ async def test_websocket_settings_roundtrip(hass, hass_ws_client) -> None:
     assert message["success"] is True
     # Binding a chat to the device is what makes the alert deliverable.
     assert message["result"]["device"]["has_recipients"] is True
+
+
+async def test_websocket_get_requires_admin(hass, hass_ws_client) -> None:
+    """A plain user may not read the bot settings or save anything."""
+    from pytest_homeassistant_custom_component.common import MockUser
+
+    from custom_components.marstek.telegram import async_setup_telegram
+
+    await async_setup_telegram(hass)
+
+    user = MockUser(id="plain-user", name="Plain").add_to_hass(hass)
+    refresh = await hass.auth.async_create_refresh_token(
+        user, client_id="http://localhost:8123"
+    )
+    plain = await hass_ws_client(
+        hass, access_token=hass.auth.async_create_access_token(refresh)
+    )
+
+    # The snapshot carries the proxy URL, which may hold credentials, so the
+    # read is admin-only exactly like the write.
+    await plain.send_json({"id": 1, "type": "marstek/telegram/get"})
+    message = await plain.receive_json()
+    assert message["success"] is False
+    assert message["error"]["code"] == "unauthorized"
+
+    await plain.send_json(
+        {
+            "id": 2,
+            "type": "marstek/telegram/set",
+            "device_id": "dev-1",
+            "alerts": {"alerts_enabled": True},
+        }
+    )
+    message = await plain.receive_json()
+    assert message["success"] is False
+    assert message["error"]["code"] == "unauthorized"
+
+
+async def test_websocket_set_validates_before_persisting(
+    hass, hass_ws_client, monkeypatch
+) -> None:
+    """A rejected chats/thresholds row must not leave a token half-saved."""
+    from custom_components.marstek.telegram import async_setup_telegram
+    from custom_components.marstek.telegram.const import DATA_RUNTIME
+
+    await async_setup_telegram(hass)
+    runtime = hass.data[DATA_RUNTIME]
+
+    async def fake_validate(token: str, proxy: str | None = None) -> str:
+        return "demo_bot"
+
+    monkeypatch.setattr(runtime.bot, "async_validate_token", fake_validate)
+    client = await hass_ws_client(hass)
+
+    # Token first, then an invalid threshold row: nothing may be persisted,
+    # or the panel would show failure while the restart silently uses it.
+    await client.send_json(
+        {
+            "id": 1,
+            "type": "marstek/telegram/set",
+            "device_id": "dev-1",
+            "bot": {"token": "123456:new"},
+            "alerts": {"thresholds": [75, 75]},
+        }
+    )
+    message = await client.receive_json()
+    assert message["success"] is False
+    assert message["error"]["code"] == "invalid_thresholds"
+    assert runtime.store.token == ""
+
+    await client.send_json(
+        {
+            "id": 2,
+            "type": "marstek/telegram/set",
+            "device_id": "dev-1",
+            "bot": {"token": "123456:new", "chats": ["42"]},
+        }
+    )
+    message = await client.receive_json()
+    assert message["success"] is False
+    assert message["error"]["code"] == "invalid_chats"
+    assert runtime.store.token == ""
+
+    # The valid part alone goes through and is persisted.
+    await client.send_json(
+        {
+            "id": 3,
+            "type": "marstek/telegram/set",
+            "bot": {"token": "123456:new"},
+        }
+    )
+    message = await client.receive_json()
+    assert message["success"] is True
+    assert runtime.store.token == "123456:new"  # noqa: S105
+
+
+def test_unauth_replies_are_bounded_per_chat_and_globally() -> None:
+    """Stranger replies respect both the per-chat interval and a global budget."""
+    from types import SimpleNamespace
+
+    from custom_components.marstek.telegram.bot import MarstekTelegramBot
+    from custom_components.marstek.telegram.const import (
+        MAX_UNAUTH_REPLIES_PER_MINUTE,
+    )
+
+    bot = MarstekTelegramBot(SimpleNamespace(), SimpleNamespace())
+
+    # One chat gets a single reply per interval (and consumes one budget slot).
+    assert bot._unauth_reply_due(1) is True
+    assert bot._unauth_reply_due(1) is False
+
+    # Distinct chats pass the per-chat check but share a global budget.
+    for chat_id in range(2, 1 + MAX_UNAUTH_REPLIES_PER_MINUTE):
+        assert bot._unauth_reply_due(chat_id) is True
+    assert bot._unauth_reply_due(999) is False
+
+    # The budget is a sliding minute, so the clock frees it again.
+    bot._unauth_budget = [stamp - 61 for stamp in bot._unauth_budget]
+    assert bot._unauth_reply_due(999) is True
+
+
+def test_send_time_tracker_is_capped() -> None:
+    """The per-chat send timestamps cannot grow without bound."""
+    from types import SimpleNamespace
+
+    from custom_components.marstek.telegram.bot import MarstekTelegramBot
+    from custom_components.marstek.telegram.const import (
+        TRACKED_CHAT_LIMIT,
+        TRACKED_CHAT_MAX_AGE,
+    )
+
+    bot = MarstekTelegramBot(SimpleNamespace(), SimpleNamespace())
+    now = 10_000.0
+    for chat_id in range(TRACKED_CHAT_LIMIT + 200):
+        bot._last_send[chat_id] = now
+
+    bot._prune_send_times(now)
+
+    assert len(bot._last_send) <= TRACKED_CHAT_LIMIT
+    # Recent entries survive; stale ones go first.
+    assert TRACKED_CHAT_LIMIT + 199 in bot._last_send
+
+    for chat_id in range(TRACKED_CHAT_LIMIT + 200):
+        bot._last_send[chat_id] = now - TRACKED_CHAT_MAX_AGE - 1
+    bot._prune_send_times(now)
+    assert not bot._last_send
+
+
+async def test_settings_file_is_private_and_tightened(hass) -> None:
+    """The token file is written 0600 and an old 0644 file is pulled back."""
+    import json as json_mod
+    import os
+    import stat
+
+    from custom_components.marstek.telegram.settings import SettingsStore
+
+    store = SettingsStore(hass)
+    await store.async_load()
+
+    # An older file at 0644 is tightened by the first commit.
+    store.stage_bot(token="123:new", username="demo_bot")  # noqa: S106
+    await store.async_save_verified()
+    mode = stat.S_IMODE(os.stat(store._store.path).st_mode)
+    assert mode == 0o600
+
+    # On load, a file left at 0644 by an older version is tightened too.
+    os.chmod(store._store.path, 0o644)
+    again = SettingsStore(hass)
+    await again.async_load()
+    mode = stat.S_IMODE(os.stat(again._store.path).st_mode)
+    assert mode == 0o600
+    assert again.token == "123:new"  # noqa: S105
+
+    # The on-disk payload stays in the shape the settings file advertises.
+    with open(store._store.path, encoding="utf-8") as file:
+        stored = json_mod.load(file)
+    assert stored["data"]["bot"]["token"] == "123:new"  # noqa: S105
+
+
+async def test_staged_edits_commit_once(hass, monkeypatch) -> None:
+    """stage_* mutates memory only; one commit writes the whole edit."""
+    import json as json_mod
+
+    from custom_components.marstek.telegram import settings as settings_mod
+    from custom_components.marstek.telegram.settings import Chat, SettingsStore
+
+    store = SettingsStore(hass)
+    await store.async_load()
+
+    writes: list[tuple[str, str, bool]] = []
+    real_write = settings_mod.write_utf8_file
+
+    def fake_write(path: str, text: str, private: bool = False, mode: str = "w"):
+        writes.append((path, text, private))
+        real_write(path, text, private=private, mode=mode)
+
+    monkeypatch.setattr(
+        "custom_components.marstek.telegram.settings.write_utf8_file",
+        fake_write,
+    )
+
+    store.stage_bot(
+        token="123:new",  # noqa: S106
+        username="demo_bot",
+        proxy="http://10.0.0.9:7890",
+    )
+    store.stage_device_chats("dev-1", (Chat(42, "Alice"),))
+    store.stage_device("dev-1", {"thresholds": [50]})
+    assert not writes
+
+    await store.async_save()
+    assert len(writes) == 1
+    _path, text, private = writes[0]
+    assert private is True
+    payload = json_mod.loads(text)
+    assert payload["version"] == 1
+    assert payload["data"]["bot"]["token"] == "123:new"  # noqa: S105
+    assert payload["data"]["bot"]["proxy"] == "http://10.0.0.9:7890"
+    assert payload["data"]["bot"]["chats"][0]["device_id"] == "dev-1"
+    assert payload["data"]["devices"]["dev-1"]["thresholds"][0]["value"] == 50
+
+
+async def test_async_save_verified_detects_a_failed_flush(hass, monkeypatch) -> None:
+    """A write that never reaches the disk must not read as success."""
+    from custom_components.marstek.telegram.settings import (
+        SettingsStore,
+        StoreWriteError,
+    )
+
+    store = SettingsStore(hass)
+    await store.async_load()
+    store.stage_bot(token="123:new", username="demo_bot")  # noqa: S106
+
+    def failing_write(path: str, data: str, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        "custom_components.marstek.telegram.settings.write_utf8_file",
+        failing_write,
+    )
+    with pytest.raises(StoreWriteError):
+        await store.async_save_verified()
+    monkeypatch.undo()
+    # The failed commit rolled memory back to the on-disk state in its own
+    # transaction, so the running process is not ahead of the file.
+    assert store.token == ""
+
+    # A real write passes the verification and lands as the Store-shaped
+    # JSON on disk (the harness serves Store.async_load from memory, so the
+    # proof here reads the file directly).
+    again = SettingsStore(hass)
+    await again.async_load()
+    again.stage_bot(token="456:new", username="demo_bot")  # noqa: S106
+    await again.async_save_verified()
+
+    import json as json_mod
+
+    with open(again._store.path, encoding="utf-8") as file:
+        stored = json_mod.load(file)
+    assert stored["version"] == 1
+    assert stored["data"]["bot"]["token"] == "456:new"  # noqa: S105
+    assert stored["data"]["bot"]["username"] == "demo_bot"
+
+
+async def test_unauth_reply_runs_off_the_poll_loop(hass) -> None:
+    """Stranger recording and replying happen off the polling loop."""
+    import asyncio
+
+    from custom_components.marstek.telegram.bot import MarstekTelegramBot
+
+    class _Store:
+        chats = ()
+        noted: ClassVar[list[tuple[int, str]]] = []
+
+        async def async_note_chat(self, chat_id: int, name: str) -> bool:
+            self.noted.append((chat_id, name))
+            return True
+
+        async def async_update_chat_name(self, chat_id: int, name: str) -> None:
+            return None
+
+    store = _Store()
+    bot = MarstekTelegramBot(hass, store)
+    sent: list[int] = []
+    release = asyncio.Event()
+
+    async def fake_send(chat_id: int, text: str, **kwargs: object) -> None:
+        sent.append(chat_id)
+        await release.wait()
+
+    bot.async_send_text = fake_send  # type: ignore[method-assign]
+
+    # _authorised returns while the send is still parked on our event: an
+    # awaited reply or registration write would hit the timeout instead.
+    await asyncio.wait_for(bot._authorised(555, "Stranger"), 5)
+    assert not release.is_set()
+    release.set()
+    await hass.async_block_till_done()
+    assert store.noted == [(555, "Stranger")]
+    assert sent == [555]
+
+
+async def test_stranger_tasks_are_merged_and_capped(hass) -> None:
+    """One in-flight task per chat; past the cap new chats are shed."""
+    import asyncio
+
+    from custom_components.marstek.telegram.bot import MarstekTelegramBot
+    from custom_components.marstek.telegram.const import MAX_STRANGER_TASKS
+
+    class _Store:
+        chats = ()
+        noted: ClassVar[list[tuple[int, str]]] = []
+        gate: ClassVar[asyncio.Event]
+
+        async def async_note_chat(self, chat_id: int, name: str) -> bool:
+            # Park inside the task: only in-flight tasks sit in the map.
+            await self.gate.wait()
+            self.noted.append((chat_id, name))
+            return True
+
+        async def async_update_chat_name(self, chat_id: int, name: str) -> None:
+            return None
+
+    _Store.gate = asyncio.Event()
+    store = _Store()
+    bot = MarstekTelegramBot(hass, store)
+    gate = _Store.gate
+
+    # A second message from the same chat merges into the running task.
+    bot._queue_stranger(1, "Stranger")
+    first = bot._stranger_tasks[1]
+    bot._queue_stranger(1, "Stranger")
+    assert bot._stranger_tasks[1] is first
+
+    # Distinct chats fill the cap; past it, new chats are shed entirely.
+    for chat_id in range(2, MAX_STRANGER_TASKS + 2):
+        bot._queue_stranger(chat_id, "Stranger")
+    assert len(bot._stranger_tasks) <= MAX_STRANGER_TASKS
+    bot._queue_stranger(999, "Stranger")
+    assert 999 not in bot._stranger_tasks
+
+    gate.set()
+    await hass.async_block_till_done()
+    assert len(store.noted) <= MAX_STRANGER_TASKS
+    assert len(bot._stranger_tasks) == 0
+
+
+async def test_callback_answers_only_after_authorisation(hass) -> None:
+    """The callback is answered after the chat check, never before."""
+    from custom_components.marstek.telegram.bot import MarstekTelegramBot
+
+    class _Store:
+        chats = ()
+
+        async def async_note_chat(self, chat_id: int, name: str) -> bool:
+            return True
+
+        async def async_update_chat_name(self, chat_id: int, name: str) -> None:
+            return None
+
+    store = _Store()
+    bot = MarstekTelegramBot(hass, store)
+    order: list[str] = []
+
+    class _Client:
+        async def async_answer_callback(self, callback_id: str) -> None:
+            order.append("answer")
+
+    bot._client = _Client()  # type: ignore[assignment]
+
+    async def fake_send(chat_id: int, text: str, **kwargs: object) -> None:
+        order.append("notice")
+
+    bot.async_send_text = fake_send  # type: ignore[method-assign]
+
+    # A stranger gets the notice, but the callback is never confirmed.
+    await bot._handle_callback({"id": "cb-1", "message": {"chat": {"id": 7}}})
+    await hass.async_block_till_done()
+    assert order == ["notice"]
+
+
+async def test_cancelled_save_still_reconfigures(hass, monkeypatch) -> None:
+    """A request cancelled mid-write must not strand the new token."""
+    import asyncio
+    import contextlib
+    import threading
+
+    from custom_components.marstek.telegram import (
+        _ws_settings_set,
+        async_setup_telegram,
+    )
+    from custom_components.marstek.telegram import settings as settings_mod
+    from custom_components.marstek.telegram.const import DATA_RUNTIME
+
+    await async_setup_telegram(hass)
+    runtime = hass.data[DATA_RUNTIME]
+    store = runtime.store
+
+    async def fake_validate(token: str, proxy: str | None = None) -> str:
+        return "demo_bot"
+
+    monkeypatch.setattr(runtime.bot, "async_validate_token", fake_validate)
+
+    save_started = threading.Event()
+    release = threading.Event()
+    real_write = settings_mod.write_utf8_file
+
+    def gated_write(path: str, text: str, private: bool = False, mode: str = "w"):
+        # Park the executor write on our event: the handler can be cancelled
+        # while the thread is mid-write.
+        save_started.set()
+        release.wait()
+        real_write(path, text, private=private, mode=mode)
+
+    monkeypatch.setattr(settings_mod, "write_utf8_file", gated_write)
+    reconfigured: list[bool] = []
+
+    async def fake_reconfigure() -> None:
+        reconfigured.append(True)
+
+    monkeypatch.setattr(runtime.bot, "async_reconfigure", fake_reconfigure)
+
+    class _User:
+        is_admin = True
+
+    class _Connection:
+        user = _User()
+
+        def send_result(self, msg_id: int, result: object) -> None:
+            pass
+
+        def send_error(self, msg_id: int, code: str, message: str) -> None:
+            pass
+
+    msg = {"id": 1, "type": "marstek/telegram/set", "bot": {"token": "123456:new"}}
+    # __wrapped__ skips @async_response's scheduling wrapper, which returns
+    # None; the test drives the inner coroutine so it can cancel it.
+    handler = hass.async_create_task(_ws_settings_set.__wrapped__(hass, _Connection(), msg))
+    await hass.async_add_executor_job(save_started.wait)
+    # The client disappears while the write is parked on our event.
+    handler.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await handler
+    assert reconfigured == []
+
+    release.set()
+    await hass.async_block_till_done()
+    # The detached task carried the commit through to the running bot.
+    assert reconfigured == [True]
+    assert store.token == "123456:new"  # noqa: S105
+
+
+async def test_first_save_creates_storage_dir(hass) -> None:
+    """A brand-new environment without .storage still saves successfully."""
+    import os
+    import shutil
+
+    from custom_components.marstek.telegram.settings import SettingsStore
+
+    shutil.rmtree(hass.config.path(".storage"), ignore_errors=True)
+    store = SettingsStore(hass)
+    await store.async_load()
+    store.stage_bot(token="123:first", username="demo_bot")  # noqa: S106
+    await store.async_save_verified()
+    assert os.path.exists(store._store.path)
+    assert store.token == "123:first"  # noqa: S105
+
+
+async def test_overlapping_saves_second_survives_first_failure(hass, monkeypatch) -> None:
+    """A failed first save must not wipe a second save that waited on the lock."""
+    import asyncio
+    import json as json_mod
+    import threading
+
+    from custom_components.marstek.telegram import (
+        _ws_settings_set,
+        async_setup_telegram,
+    )
+    from custom_components.marstek.telegram import settings as settings_mod
+    from custom_components.marstek.telegram.const import DATA_RUNTIME
+
+    await async_setup_telegram(hass)
+    runtime = hass.data[DATA_RUNTIME]
+    store = runtime.store
+
+    real_write = settings_mod.write_utf8_file
+    calls: list[str] = []
+    fail_gate = threading.Event()
+
+    def flaky_write(path: str, text: str, private: bool = False, mode: str = "w"):
+        calls.append(text)
+        if len(calls) == 1:
+            # The first save holds the write lock while its thread "hangs".
+            fail_gate.wait(timeout=5)
+            raise OSError("disk full")
+        real_write(path, text, private=private, mode=mode)
+
+    monkeypatch.setattr(
+        "custom_components.marstek.telegram.settings.write_utf8_file",
+        flaky_write,
+    )
+
+    class _User:
+        is_admin = True
+
+    class _Connection:
+        def __init__(self) -> None:
+            self.user = _User()
+            self.error: str | None = None
+            self.result: object | None = None
+
+        def send_result(self, msg_id: int, result: object) -> None:
+            self.result = result
+
+        def send_error(self, msg_id: int, code: str, message: str) -> None:
+            self.error = code
+
+    conn_a = _Connection()
+    conn_b = _Connection()
+    msg_a = {
+        "id": 1,
+        "type": "marstek/telegram/set",
+        "device_id": "dev-1",
+        "alerts": {"thresholds": [60]},
+    }
+    msg_b = {
+        "id": 2,
+        "type": "marstek/telegram/set",
+        "device_id": "dev-1",
+        "alerts": {"thresholds": [40]},
+    }
+
+    handler_a = hass.async_create_task(_ws_settings_set.__wrapped__(hass, conn_a, msg_a))
+    # Wait until A holds the lock inside the hung write.
+    for _ in range(200):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    assert calls, "first save never reached the writer"
+    handler_b = hass.async_create_task(_ws_settings_set.__wrapped__(hass, conn_b, msg_b))
+    await asyncio.sleep(0.05)
+    fail_gate.set()
+
+    await asyncio.wait_for(asyncio.gather(handler_a, handler_b), 10)
+
+    # A failed and reported failure; B waited, staged on top of the rolled-
+    # back state, and succeeded with its own value — not a stale one.
+    assert conn_a.error == "save_failed"
+    assert conn_b.result is not None and conn_b.error is None
+    assert [item.value for item in store.device("dev-1").thresholds] == [40]
+    with open(store._store.path, encoding="utf-8") as file:
+        stored = json_mod.load(file)["data"]
+    assert [item["value"] for item in stored["devices"]["dev-1"]["thresholds"]] == [40]
+
+
+async def test_pending_chats_are_capped_and_expire(hass) -> None:
+    """A flood of stranger chats is capped; stale rows are dropped."""
+    import time as time_mod
+
+    from custom_components.marstek.telegram.const import (
+        MAX_PENDING_CHATS,
+        PENDING_CHAT_TTL_DAYS,
+    )
+    from custom_components.marstek.telegram.settings import SettingsStore
+
+    store = SettingsStore(hass)
+    await store.async_load()
+    for chat_id in range(1, MAX_PENDING_CHATS + 11):
+        await store.async_note_chat(chat_id, "stranger")
+
+    assert len(store.pending_chats) == MAX_PENDING_CHATS
+    ids = {chat.id for chat in store.pending_chats}
+    assert 1 not in ids
+    assert MAX_PENDING_CHATS + 10 in ids
+
+    # A row older than the TTL is purged by the next note, not resurrected.
+    store._data["pending_chats"][str(MAX_PENDING_CHATS + 10)][
+        "first_seen"
+    ] = time_mod.time() - (PENDING_CHAT_TTL_DAYS + 1) * 86400
+    await store.async_note_chat(9999, "newcomer")
+
+    ids = {chat.id for chat in store.pending_chats}
+    assert MAX_PENDING_CHATS + 10 not in ids
+    assert 9999 in ids
+    assert len(store.pending_chats) <= MAX_PENDING_CHATS
 
 
 # --- low battery alerts ---------------------------------------------------
