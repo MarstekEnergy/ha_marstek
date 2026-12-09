@@ -54,7 +54,7 @@ set_manual_schedule:
     slots:
       name: Time slots
       description: >-
-        One to eight series, plus the spare tim_9 slot which is not counted.
+        One to nine series, plus the spare tim_9 slot which is not counted.
         time_num is 0-9, start_time/end_time use hh:mm, week_set is a bitmask
         with bit 0 = Monday (127 = every day), power is in signed watts (100 W
         minimum; charge is capped by Maximum Charge Power, discharge by Maximum

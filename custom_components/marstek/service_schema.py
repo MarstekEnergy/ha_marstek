@@ -46,10 +46,10 @@ DEFAULT_CHARGE_POWER_MAX = 2500
 DEFAULT_DISCHARGE_POWER_MAX = 800
 MANUAL_POWER_MAX = max(DEFAULT_CHARGE_POWER_MAX, DEFAULT_DISCHARGE_POWER_MAX)
 
-# A Manual schedule runs at most eight series. The device also keeps a spare
-# ``tim_9`` slot (time_num 9): it is written and read back like any other, but
-# it is not one of the eight series and must not count towards the limit.
-MANUAL_MAX_RULES = 8
+# The device numbers its Manual slots 0-9, ten in all. The app displays nine
+# of them: ``tim_9`` is never shown and is the spare, so the schedule holds at
+# most nine series (time_num 0-8) and the spare must not count towards it.
+MANUAL_MAX_RULES = 9
 
 # ``hh:mm``, 24-hour, exactly as ES.SetMode expects it.
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -59,7 +59,7 @@ _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 # therefore overwritten with an empty window, switched off -- the shape the
 # Marstek app leaves behind. The readback keeps reporting that slot, so the
 # same predicate is what hides it from the table, from the persisted copy and
-# from the eight-series limit.
+# from the nine-series limit.
 TOMBSTONE_TIME: Final = "00:00"
 
 
@@ -70,6 +70,17 @@ def is_tombstone(slot: MarstekManualSlot) -> bool:
         and slot.end_time == TOMBSTONE_TIME
         and not slot.enable
     )
+
+
+# The last time_num is the device's spare slot: the app never shows ``tim_9``,
+# so it is never a row of the table. It is left on the device untouched -- not
+# displayed, not counted towards the limit and not written back.
+SPARE_SLOT: Final = MANUAL_SLOT_MAX
+
+
+def is_spare_slot(slot: MarstekManualSlot) -> bool:
+    """True for the device's spare ``tim_9`` slot."""
+    return slot.time_num == SPARE_SLOT
 
 
 def tombstone_for(slot: MarstekManualSlot) -> MarstekManualSlot:
@@ -197,7 +208,7 @@ SET_POWER_VERSION_FIELDS = {
         _strict_int, vol.In(list(POWER_VERSIONS))
     ),
 }
-# A full Manual schedule: one to eight series plus the spare tim_9 slot.
+# A full Manual schedule: one to nine series plus the spare tim_9 slot.
 SET_MANUAL_SCHEDULE_FIELDS = {
     vol.Required(ATTR_SLOTS): vol.All(
         [_MANUAL_SLOT_SCHEMA], vol.Length(min=1, max=MANUAL_MAX_RULES + 1)
@@ -254,7 +265,7 @@ def build_manual_slots(data: dict[str, Any]) -> tuple[MarstekManualSlot, ...]:
     cross-slot ones: a ``time_num`` may appear once, a slot may not end before
     it starts (the panel offers no overnight window), and a slot that selects
     no weekday can never run. Power stays signed: the caller sends a negative
-    value to charge and a positive one to discharge. At most eight slots may
+    value to charge and a positive one to discharge. At most nine slots may
     count towards the schedule; the spare ``tim_9`` slot does not.
 
     The result is ordered by ``time_num``. The device writes one slot per

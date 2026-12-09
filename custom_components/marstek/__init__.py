@@ -30,6 +30,7 @@ from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.target import (
     SelectedEntities,
     TargetSelection,
@@ -62,6 +63,7 @@ from .coordinator import (
     MarstekDataUpdateCoordinator,
 )
 from .helpers import MarstekUDPClientManager, async_create_udp_client
+from .service_auth import async_check_control_permissions
 from .service_schema import (
     ATTR_MODE,
     ATTR_POWER_VERSION,
@@ -485,7 +487,28 @@ def _async_setup_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(DOMAIN, "set_mode", set_mode, SET_MODE_SERVICE_SCHEMA)
     hass.services.async_register(DOMAIN, "set_dod", set_dod, SET_DOD_SERVICE_SCHEMA)
-    hass.services.async_register(DOMAIN, "reconnect", reconnect)
+    # ``reconnect`` replaces the socket shared by every device and
+    # ``set_time_sync_mode`` rewrites a config entry option, so both are
+    # configuration changes rather than entity control and stay admin-only.
+    # Automations (calls without a user) are still trusted by the admin
+    # handler.
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "set_time_sync_mode",
+        set_time_sync_mode,
+        SET_TIME_SYNC_MODE_SERVICE_SCHEMA,
+    )
+    # The default admin-service schema accepts no extra keys, so pass a
+    # target schema: reconnect is addressed by entity/device/area like the
+    # other services.
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "reconnect",
+        reconnect,
+        cv.make_entity_service_schema({}),
+    )
     hass.services.async_register(
         DOMAIN,
         "set_manual_schedule",
@@ -497,12 +520,6 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         "set_power_version",
         set_power_version,
         SET_POWER_VERSION_SERVICE_SCHEMA,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        "set_time_sync_mode",
-        set_time_sync_mode,
-        SET_TIME_SYNC_MODE_SERVICE_SCHEMA,
     )
 
 
@@ -542,11 +559,15 @@ async def _async_resolve_coordinators(
 
     seen: set[str] = set()
     coordinators: list[MarstekDataUpdateCoordinator] = []
+    matched: set[str] = set()
     for entity_id in sorted(candidates):
         coordinator = _coordinator_for_entity(
             hass, entity_id, strict=entity_id in explicit
         )
-        if coordinator is None or coordinator.device_ip in seen:
+        if coordinator is None:
+            continue
+        matched.add(entity_id)
+        if coordinator.device_ip in seen:
             continue
         seen.add(coordinator.device_ip)
         coordinators.append(coordinator)
@@ -555,6 +576,12 @@ async def _async_resolve_coordinators(
         raise ServiceValidationError(
             "No loaded Marstek device matched the service target."
         )
+    # The caller must hold control rights on every matched Marstek entity
+    # before any command leaves for the devices. The framework does not
+    # enforce this for plain services (see service_auth), and the check
+    # covers only entities this integration would act on, so a mixed area
+    # keeps working for users who cannot control its neighbours.
+    await async_check_control_permissions(hass, call, matched)
     return coordinators
 
 

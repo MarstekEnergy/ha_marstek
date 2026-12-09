@@ -18,7 +18,7 @@ from aiomarstek import MarstekDeviceStatus, MarstekManualSlot
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .service_schema import is_tombstone, slot_key
+from .service_schema import is_spare_slot, is_tombstone, slot_key
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -59,12 +59,17 @@ def unique_slots(slots: Iterable[MarstekManualSlot]) -> tuple[MarstekManualSlot,
     A row the panel deleted is left on the device as an empty, disabled slot
     (``is_tombstone``). The readback reports it like any other slot, so it is
     filtered here -- before the table, the attributes and the persisted copy
-    see it -- and it never counts towards the eight rules either.
+    see it -- and it never counts towards the nine rules either.
+
+    The device's spare ``tim_9`` slot is dropped as well: the app never shows
+    it, so it is not part of the table, and filtering it here keeps it out of
+    the attributes, the persisted copy and the write baseline too. It stays on
+    the device untouched.
     """
     unique: list[MarstekManualSlot] = []
     seen: set[tuple[str, str, int, int, bool]] = set()
     for slot in slots:
-        if is_tombstone(slot):
+        if is_tombstone(slot) or is_spare_slot(slot):
             continue
         key = slot_key(slot)
         if key in seen:

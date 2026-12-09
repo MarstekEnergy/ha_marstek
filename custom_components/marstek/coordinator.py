@@ -693,7 +693,8 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             if previous is None or silent_polls >= MAX_SILENT_POLLS:
                 # No data yet, or the device has been silent long enough that
                 # the last reading is no longer trustworthy.
-                if self.recovery.health is None:
+                first_report = self.recovery.health is None
+                if first_report:
                     health = await self.recovery.async_diagnose(silent_polls)
                     self.recovery.health = health
                     _LOGGER.warning(
@@ -703,7 +704,12 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
                         health["summary"],
                     )
                     self.recovery.raise_connection_issue(health)
-                _LOGGER.warning(
+                # The first crossing already warned and raised the Repairs
+                # issue; every later poll repeats the same state, so keep it
+                # at debug instead of one warning per interval for a device
+                # that stays offline.
+                _LOGGER.log(
+                    logging.WARNING if first_report else logging.DEBUG,
                     "Device %s silent for %d polls; marking unavailable",
                     self.device_ip,
                     silent_polls,
