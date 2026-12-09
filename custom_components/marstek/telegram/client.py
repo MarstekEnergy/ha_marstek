@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from typing import Any
 
 import aiohttp
@@ -16,6 +17,19 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import TELEGRAM_API
+
+_PROXY_USERINFO_RE = re.compile(r"(https?://)[^@/\s]+@")
+
+
+def redact_proxy(text: str) -> str:
+    """Reduce proxy URLs in error text to scheme://host:port.
+
+    A proxy configured as ``http://user:secret@host:port`` must not leak the
+    credentials through timeout or connection error strings, which end up in
+    the HA log and in the bot status the panel displays. The user name goes
+    too: only where the proxy lives is interesting in a log.
+    """
+    return _PROXY_USERINFO_RE.sub(r"\1", text)
 
 
 class TelegramApiError(Exception):
@@ -39,6 +53,18 @@ class TelegramClient:
     def _url(self, method: str) -> str:
         return f"{TELEGRAM_API}/bot{self.token}/{method}"
 
+    def _redact(self, text: str) -> str:
+        """Strip every secret from an error string before it is raised.
+
+        Every exit of ``_call`` routes through here. The token is replaced
+        wherever it appears, with or without the ``bot`` URL prefix, so a
+        token echoed by an aiohttp error or by the API never survives into
+        the log; proxy credentials go the same way.
+        """
+        if self.token:
+            text = text.replace(self.token, "***")
+        return redact_proxy(text)
+
     async def _call(
         self,
         method: str,
@@ -58,23 +84,28 @@ class TelegramClient:
                 status = response.status
                 try:
                     data = await response.json(content_type=None)
-                except ValueError as err:
+                except ValueError:
                     text = await response.text()
+                    # Redact the whole body first: truncating before masking
+                    # could cut a token or proxy userinfo in half and leave
+                    # the fragment in the log.
                     raise TelegramApiError(
-                        text[:200] or "invalid response", status
-                    ) from err
-        except TimeoutError as err:
-            route = f"via {self.proxy}" if self.proxy else "directly"
+                        self._redact(text)[:200] or "invalid response", status
+                    ) from None
+        except TimeoutError:
+            route = self._redact(f"via {self.proxy}") if self.proxy else "directly"
+            # from None: the aiohttp cause may carry the request URL, and a
+            # traceback log of the chain would leak the bot token with it.
             raise TelegramApiError(
                 f"request timed out ({route}): cannot reach api.telegram.org"
-            ) from err
+            ) from None
         except aiohttp.ClientError as err:
-            raise TelegramApiError(f"connection failed: {err}") from err
+            raise TelegramApiError(self._redact(f"connection failed: {err}")) from None
 
         if not isinstance(data, dict) or not data.get("ok"):
             description = "unknown error"
             if isinstance(data, dict):
-                description = str(data.get("description") or description)
+                description = self._redact(str(data.get("description") or description))
             raise TelegramApiError(description, status)
         return data.get("result")
 

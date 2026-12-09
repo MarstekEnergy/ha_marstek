@@ -31,9 +31,11 @@ from .const import DATA_RUNTIME
 from .runtime import DeviceRuntime, async_entry_entities
 from .settings import (
     Chat,
+    DeviceSettings,
     SettingsError,
     SettingsStore,
     parse_chats,
+    parse_device_patch,
     parse_proxy,
 )
 
@@ -158,6 +160,11 @@ async def _ws_settings_get(
     msg: dict[str, Any],
 ) -> None:
     """Return the bot status and one device's alert settings."""
+    # Admin-only: the snapshot includes the proxy URL, which may carry
+    # credentials for an authenticated proxy, and the chat allow-list.
+    if not _require_admin(connection):
+        connection.send_error(msg["id"], "unauthorized", "Administrator required")
+        return
     if DATA_RUNTIME not in hass.data:
         connection.send_error(msg["id"], "not_ready", "Telegram is not set up")
         return
@@ -187,52 +194,53 @@ async def _ws_settings_set(
     store = runtime.store
     bot = runtime.bot
     device_id = msg.get("device_id")
-    restart_bot = False
+    bot_patch = msg.get("bot") or {}
 
     try:
-        bot_patch = msg.get("bot") or {}
-        # A host behind a restrictive network can only reach the Bot API through
-        # a proxy, so the token and the proxy are validated together.
-        new_proxy = (
-            parse_proxy(bot_patch.get("proxy")) if "proxy" in bot_patch else store.proxy
-        )
+        # Validate everything before anything is persisted: a bad chat list
+        # or threshold row must not leave a half-saved token or proxy behind,
+        # with the panel reporting failure while the restart picks it up.
+        new_proxy = parse_proxy(bot_patch.get("proxy")) if "proxy" in bot_patch else None
+        effective_proxy = new_proxy if new_proxy is not None else store.proxy
+
+        new_token: str | None = None
+        new_username: str | None = None
         if "token" in bot_patch:
             token = str(bot_patch.get("token") or "").strip()
             if token != store.token:
+                # A host behind a restrictive network can only reach the Bot
+                # API through a proxy, so the token and the proxy are
+                # validated together.
                 if token:
-                    username = await bot.async_validate_token(token, new_proxy)
-                    await store.async_set_bot(
-                        token=token, username=username, proxy=new_proxy
+                    new_username = await bot.async_validate_token(
+                        token, effective_proxy
                     )
-                else:
-                    await store.async_set_bot(token="", username="", proxy=new_proxy)
-                restart_bot = True
-        elif new_proxy != store.proxy:
-            await store.async_set_bot(proxy=new_proxy)
-            restart_bot = True
+                new_token = token
 
+        chats: tuple[Chat, ...] | None = None
+        chats_device = ""
         if "chats" in bot_patch:
-            # Chats are edited per device, so the same list is scoped: only the
-            # rows sent here change, and everything bound to other devices is
-            # left alone.
             if not device_id:
                 raise SettingsError("missing_device", "device_id is required")
+            chats_device = device_id
+            # Chats are edited per device, so the same list is scoped: only
+            # the rows sent here change, and everything bound to other
+            # devices is left alone.
             incoming = parse_chats(bot_patch.get("chats") or [])
             known = {chat.id: chat.name for chat in store.chats}
             known.update({chat.id: chat.name for chat in store.pending_chats})
             chats = tuple(
                 Chat(chat.id, chat.name or known.get(chat.id, "")) for chat in incoming
             )
-            await store.async_set_device_chats(device_id, chats)
 
+        alerts_patch: dict[str, Any] | None = None
+        alerts_device = ""
         if msg.get("alerts") is not None:
             if not device_id:
                 raise SettingsError("missing_device", "device_id is required")
-            settings = await store.async_set_device(device_id, msg["alerts"])
-            for item in runtime.entries.values():
-                if item.device_id == device_id and item.alerts is not None:
-                    item.alerts.apply_settings()
-            _LOGGER.debug("Alert settings updated for %s: %s", device_id, settings)
+            alerts_device = device_id
+            alerts_patch = msg["alerts"]
+            parse_device_patch(store.device(device_id), alerts_patch)
     except SettingsError as err:
         connection.send_error(msg["id"], err.code, str(err))
         return
@@ -246,8 +254,67 @@ async def _ws_settings_set(
         connection.send_error(msg["id"], "save_failed", str(err))
         return
 
-    if restart_bot:
-        await bot.async_reconfigure()
+    # Everything validated. One detached task owns the whole transaction:
+    # staging, the verified commit and the runtime activation all run inside
+    # store.async_edit's write lock, so two overlapping saves cannot
+    # interleave and a failed commit's rollback cannot wipe another save's
+    # staged changes. If the request is cancelled mid-write, the task still
+    # carries the configuration all the way into the running bot, so disk
+    # and runtime converge instead of stranding a saved-but-inactive token.
+    restart_bot = False
+    settings: DeviceSettings | None = None
+
+    async def _apply_and_reconfigure() -> None:
+        def stage() -> None:
+            nonlocal restart_bot, settings
+            if new_token is not None:
+                if new_token:
+                    store.stage_bot(
+                        token=new_token, username=new_username, proxy=effective_proxy
+                    )
+                else:
+                    store.stage_bot(token="", username="", proxy=effective_proxy)
+                restart_bot = True
+            elif new_proxy is not None and new_proxy != store.proxy:
+                store.stage_bot(proxy=new_proxy)
+                restart_bot = True
+
+            if chats is not None:
+                store.stage_device_chats(chats_device, chats)
+
+            if alerts_patch is not None:
+                settings = store.stage_device(alerts_device, alerts_patch)
+
+        await store.async_edit(stage, verify=True)
+        if settings is not None:
+            for item in runtime.entries.values():
+                if item.device_id == alerts_device and item.alerts is not None:
+                    item.alerts.apply_settings()
+            _LOGGER.debug("Alert settings updated for %s: %s", alerts_device, settings)
+        if restart_bot:
+            await bot.async_reconfigure()
+
+    task = hass.async_create_task(_apply_and_reconfigure())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The client went away mid-save. Detached by the shield, the task
+        # finishes the write and the reconfiguration on its own; if that
+        # fails, nothing else would ever retrieve the exception.
+        def _report(t: asyncio.Task[None]) -> None:
+            if not t.cancelled() and t.exception() is not None:
+                _LOGGER.error(
+                    "Marstek Telegram settings were saved but applying them "
+                    "failed: %s",
+                    t.exception(),
+                )
+
+        task.add_done_callback(_report)
+        return
+    except Exception:
+        _LOGGER.exception("Could not save Marstek Telegram settings")
+        connection.send_error(msg["id"], "save_failed", "could not persist settings")
+        return
     connection.send_result(msg["id"], _snapshot(hass, device_id))
 
 

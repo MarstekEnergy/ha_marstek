@@ -16,7 +16,15 @@ from homeassistant.util import dt as dt_util
 from ..const import DOMAIN
 from .chart import async_render_day
 from .client import TelegramApiError, TelegramClient
-from .const import DATA_RUNTIME, MIN_SEND_INTERVAL
+from .const import (
+    DATA_RUNTIME,
+    MAX_STRANGER_TASKS,
+    MAX_UNAUTH_REPLIES_PER_MINUTE,
+    MIN_SEND_INTERVAL,
+    TRACKED_CHAT_LIMIT,
+    TRACKED_CHAT_MAX_AGE,
+    UNAUTH_REPLY_INTERVAL,
+)
 from .runtime import DeviceRuntime, async_entry_entities
 from .settings import SettingsStore
 
@@ -103,6 +111,9 @@ class MarstekTelegramBot:
         self._connected = False
         self._error: str | None = None
         self._last_send: dict[int, float] = {}
+        self._last_unauth: dict[int, float] = {}
+        self._unauth_budget: list[float] = []
+        self._stranger_tasks: dict[int, asyncio.Task[None]] = {}
         self._chart_tasks: dict[int, asyncio.Task[None]] = {}
         self._last_chart: dict[int, float] = {}
 
@@ -133,6 +144,9 @@ class MarstekTelegramBot:
 
     async def async_stop(self) -> None:
         """Stop the polling loop and cancel any chart jobs."""
+        for task in list(self._stranger_tasks.values()):
+            task.cancel()
+        self._stranger_tasks.clear()
         for task in list(self._chart_tasks.values()):
             task.cancel()
         self._chart_tasks.clear()
@@ -225,9 +239,6 @@ class MarstekTelegramBot:
         await self._dispatch(chat_id, text, name)
 
     async def _handle_callback(self, callback: dict[str, Any]) -> None:
-        client = self._client
-        if client is not None:
-            await client.async_answer_callback(str(callback.get("id") or ""))
         message = callback.get("message") or {}
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
@@ -237,25 +248,94 @@ class MarstekTelegramBot:
         name = self._chat_name(chat, callback.get("from") or {})
         if not await self._authorised(chat_id, name):
             return
+        # Answering the callback is network work too, so it waits for the
+        # authorisation check and only runs for chats that may talk to us.
+        client = self._client
+        if client is not None:
+            await client.async_answer_callback(str(callback.get("id") or ""))
         await self._dispatch(chat_id, data, name)
 
     async def _authorised(self, chat_id: int, name: str) -> bool:
         allowed = {chat.id for chat in self.store.chats}
         if chat_id in allowed:
+            # Only touches the disk when the name actually changed, so the
+            # poll loop never waits for a write on ordinary messages.
             await self.store.async_update_chat_name(chat_id, name)
             return True
+        # Recording and replying to a stranger happens in its own task: the
+        # polling loop must not wait for a store flush (slow disk) or a send
+        # (20 s timeout) before it reads the next update. The per-chat and
+        # global reply budgets bound how many of these tasks can be sending.
+        self._queue_stranger(chat_id, name)
+        return False
+
+    def _queue_stranger(self, chat_id: int, name: str) -> None:
+        """Queue stranger bookkeeping, merged per chat and capped in total.
+
+        A flood must not pile up background tasks ahead of admin saves: one
+        in-flight task per chat id is enough (repeats only re-check the
+        budget), the map holds nothing but in-flight tasks, and past the
+        cap new chats are shed — the pending list itself is capped anyway.
+        """
+        existing = self._stranger_tasks.get(chat_id)
+        if existing is not None and not existing.done():
+            return
+        if len(self._stranger_tasks) >= MAX_STRANGER_TASKS:
+            for key, task in list(self._stranger_tasks.items()):
+                if task.done():
+                    del self._stranger_tasks[key]
+            if len(self._stranger_tasks) >= MAX_STRANGER_TASKS:
+                return
+        task = self.hass.async_create_task(self._handle_stranger(chat_id, name))
+        self._stranger_tasks[chat_id] = task
+        task.add_done_callback(lambda _: self._stranger_tasks.pop(chat_id, None))
+
+    async def _handle_stranger(self, chat_id: int, name: str) -> None:
         changed = await self.store.async_note_chat(chat_id, name)
         if changed:
             _LOGGER.info(
                 "New Telegram chat %s (%s) is waiting for approval", chat_id, name
             )
+        if self._unauth_reply_due(chat_id):
+            await self._send_unauth_notice(chat_id)
+
+    async def _send_unauth_notice(self, chat_id: int) -> None:
         await self.async_send_text(
             chat_id,
             f"Not authorised: this chat's id is {chat_id}.\n"
             "Select the device in the Marstek panel, open Notifications → Chat IDs "
             "and add this id. The chat then only receives that device's alerts and charts.",
         )
-        return False
+
+    def _unauth_reply_due(self, chat_id: int) -> bool:
+        """Rate-limit the "not authorised" reply, per chat and globally.
+
+        Anyone on Telegram can message the bot, so a flood of stranger
+        messages must not queue one awaited send (with its 20 s timeout)
+        per message ahead of real commands. A chat gets at most one reply
+        per interval, the whole bot at most a few per minute, and both
+        in-memory trackers are capped so they cannot grow without bound.
+        """
+        now = time.monotonic()
+        last = self._last_unauth.get(chat_id, 0.0)
+        if now - last < UNAUTH_REPLY_INTERVAL:
+            return False
+        # Global sliding window: replies a stranger chat is "due" still wait
+        # when the budget for this minute is spent.
+        self._unauth_budget = [
+            stamp for stamp in self._unauth_budget if now - stamp < 60
+        ]
+        if len(self._unauth_budget) >= MAX_UNAUTH_REPLIES_PER_MINUTE:
+            return False
+        self._last_unauth[chat_id] = now
+        self._unauth_budget.append(now)
+        if len(self._last_unauth) > TRACKED_CHAT_LIMIT:
+            oldest = sorted(
+                self._last_unauth, key=lambda key: self._last_unauth[key]
+            )[: len(self._last_unauth) // 2]
+            for key in oldest:
+                del self._last_unauth[key]
+        return True
 
     async def _dispatch(self, chat_id: int, text: str, name: str) -> None:
         command, args = parse_command(text)
@@ -370,11 +450,37 @@ class MarstekTelegramBot:
     # --- sending -----------------------------------------------------------
 
     async def _wait_turn(self, chat_id: int) -> None:
+        now = time.monotonic()
         last = self._last_send.get(chat_id, 0)
-        delay = MIN_SEND_INTERVAL - (time.monotonic() - last)
+        delay = MIN_SEND_INTERVAL - (now - last)
         if delay > 0:
             await asyncio.sleep(delay)
-        self._last_send[chat_id] = time.monotonic()
+        now = time.monotonic()
+        self._last_send[chat_id] = now
+        self._prune_send_times(now)
+
+    def _prune_send_times(self, now: float) -> None:
+        """Bound the per-chat send-time tracker.
+
+        Every send records a timestamp per chat id, and stranger chats get
+        replies too, so the dict has to be attacker-sized: stale entries go
+        first, then the oldest half when it still overflows.
+        """
+        if len(self._last_send) <= TRACKED_CHAT_LIMIT:
+            return
+        stale = [
+            key
+            for key, stamp in self._last_send.items()
+            if now - stamp > TRACKED_CHAT_MAX_AGE
+        ]
+        for key in stale:
+            del self._last_send[key]
+        if len(self._last_send) > TRACKED_CHAT_LIMIT:
+            oldest = sorted(
+                self._last_send, key=lambda key: self._last_send[key]
+            )[: len(self._last_send) // 2]
+            for key in oldest:
+                del self._last_send[key]
 
     async def async_send_text(
         self,

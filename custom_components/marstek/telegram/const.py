@@ -25,6 +25,21 @@ MAX_SOC: Final = 100
 REARM_MARGIN: Final = 2
 MAX_REPEAT_MINUTES: Final = 1440
 
+# Unauthorised chats: the panel lists them for approval, but a flood of
+# stranger messages must not grow the store forever or spam replies.
+MAX_PENDING_CHATS: Final = 50
+PENDING_CHAT_TTL_DAYS: Final = 7
+UNAUTH_REPLY_INTERVAL: Final = 60
+# Per-chat throttling alone still lets one request per distinct chat through,
+# so the polling loop caps total stranger replies per minute as well.
+MAX_UNAUTH_REPLIES_PER_MINUTE: Final = 10
+# Background stranger tasks are merged per chat and capped in total, so a
+# flood cannot queue unbounded writes (and their fsyncs) ahead of a save.
+MAX_STRANGER_TASKS: Final = 50
+# In-memory per-chat trackers are attacker-sized too: cap and prune them.
+TRACKED_CHAT_LIMIT: Final = 1000
+TRACKED_CHAT_MAX_AGE: Final = 600
+
 TELEGRAM_API: Final = "https://api.telegram.org"
 POLL_TIMEOUT_SECONDS: Final = 25
 REQUEST_TIMEOUT_SECONDS: Final = 35
