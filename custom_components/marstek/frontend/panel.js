@@ -16,7 +16,7 @@
  * are only re-rendered on demand — a `hass` update refreshes bound text in place
  * so ECharts instances are never destroyed mid-fetch.
  */
-import { ICON_LOCK_CLOSED, ICON_LOCK_OPEN, STAT_TABS } from "./src/config.js";
+import { STAT_TABS } from "./src/config.js";
 import { collectDevices, deviceImage, num, val } from "./src/entities.js";
 import { computeRange } from "./src/data.js";
 import {
@@ -174,9 +174,6 @@ class MarstekPanel extends HTMLElement {
     this._devices = [];
     this._deviceId = this._loadDeviceId();
     this._statTab = "today";
-    // Per device, not per panel: locking one unit must not lock another, and a
-    // just-clicked switch on one unit must not hold the switches of the next.
-    this._lockedDevices = new Set();
     this._togglePending = new Map(); // deviceId -> performance.now() deadline
     this._chartToken = 0; // guards against stale async chart renders
     this._wifiDay = startOfToday();
@@ -333,11 +330,6 @@ class MarstekPanel extends HTMLElement {
     return this._devices.find((d) => d.deviceId === this._deviceId) || this._devices[0] || null;
   }
 
-  /** The padlock belongs to one device, like the settings it guards. */
-  _isLocked() {
-    return this._lockedDevices.has(this._deviceId);
-  }
-
   /* --- render ------------------------------------------------------------ */
 
   _render() {
@@ -385,7 +377,7 @@ class MarstekPanel extends HTMLElement {
         renderHero(d, img) +
         renderBasicSection(d) +
         renderFirmwareSection(d) +
-        renderSettingsSection(d, { locked: this._isLocked(), tg: this._tg }) +
+        renderSettingsSection(d, { tg: this._tg }) +
         `</aside>` +
         `<div class="mk-col-right">` +
         `<div class="mk-toolbar">` +
@@ -418,9 +410,6 @@ class MarstekPanel extends HTMLElement {
     host.innerHTML = markup;
 
     this._wire();
-    // The padlock and the controls it guards are per device, so paint the
-    // selected unit's state on the fresh DOM (a device switch renders anew).
-    this._applyLock();
     this._refreshLive(d);
     this._maybeLoadTg();
     this._renderCharts();
@@ -810,7 +799,6 @@ class MarstekPanel extends HTMLElement {
 
   /** Open the notification popup, loading the settings first if needed. */
   async _openNotifications() {
-    if (this._isLocked()) return;
     // A cached snapshot only belongs to the device it was fetched for.
     let snapshot = this._tgDeviceId === this._deviceId ? this._tg : null;
     if (!snapshot) snapshot = await this._maybeLoadTg(true);
@@ -839,7 +827,6 @@ class MarstekPanel extends HTMLElement {
     const row = this.querySelector("[data-tg-open]");
     if (!row) return;
     const open = () => {
-      if (this._isLocked()) return;
       void this._openNotifications();
     };
     row.addEventListener("click", open);
@@ -857,7 +844,6 @@ class MarstekPanel extends HTMLElement {
     const modeRow = this.querySelector("[data-mode-pick]");
     if (modeRow) {
       const openSheet = () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         // The sheet edits the Manual schedule, which Sys.GetInfo reports, so a
         // firmware without that method gets a notice instead of an empty table.
@@ -956,7 +942,6 @@ class MarstekPanel extends HTMLElement {
     const dodRow = this.querySelector("[data-dod-pick]");
     if (dodRow) {
       const openDod = () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         // The depth is a Sys.GetInfo reading; without it the sheet has no
         // value to start from, so a write here would be blind.
@@ -997,7 +982,6 @@ class MarstekPanel extends HTMLElement {
     const pvRow = this.querySelector("[data-pv-pick]");
     if (pvRow) {
       const openPower = () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         // The option list comes from the entity, but the current value is a
         // Sys.GetInfo reading; without it the sheet would offer a blind pick.
@@ -1038,7 +1022,6 @@ class MarstekPanel extends HTMLElement {
     const mcpRow = this.querySelector("[data-mcp-pick]");
     if (mcpRow) {
       const openCharge = () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         // The cap is read through Sys.GetInfo too; no readback, no sheet.
         if (d && !supports(d, "Sys.GetInfo")) {
@@ -1076,7 +1059,6 @@ class MarstekPanel extends HTMLElement {
 
     this.querySelectorAll("[data-tog]").forEach((t) => {
       const fire = () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         if (!d) return;
         const kind = t.dataset.tog;
@@ -1113,7 +1095,6 @@ class MarstekPanel extends HTMLElement {
     const restartBtn = this.querySelector("[data-restart]");
     if (restartBtn) {
       restartBtn.addEventListener("click", async () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         const eid = d && d.entityIds.restart;
         if (!eid) {
@@ -1136,7 +1117,6 @@ class MarstekPanel extends HTMLElement {
     const clockRow = this.querySelector("[data-clock-pick]");
     if (clockRow) {
       const openClock = () => {
-        if (this._isLocked()) return;
         const d = this._currentDevice();
         const eid = d && d.entityIds.sync_time;
         if (!eid) {
@@ -1150,6 +1130,13 @@ class MarstekPanel extends HTMLElement {
           current,
           onConfirm: (mode) => {
             if (mode === current) return;
+            // The service rewrites a config entry option, so the backend
+            // grants it to administrators only; say so here instead of
+            // letting a generic failure toast imply a device problem.
+            if (!this._hass.user || this._hass.user.is_admin !== true) {
+              toast("Changing the clock sync mode requires an administrator", "error");
+              return;
+            }
             runWithToast("Set clock sync", () =>
               this._hass.callService("marstek", "set_time_sync_mode", {
                 entity_id: eid,
@@ -1174,41 +1161,6 @@ class MarstekPanel extends HTMLElement {
         openClock();
       });
     }
-
-    const lockBtn = this.querySelector("[data-mode-edit]");
-    if (lockBtn) {
-      lockBtn.addEventListener("click", () => {
-        const id = this._deviceId;
-        if (this._lockedDevices.has(id)) this._lockedDevices.delete(id);
-        else this._lockedDevices.add(id);
-        this._applyLock();
-      });
-    }
-  }
-
-  /** Paint this device's edit guard onto the existing DOM (no re-render). */
-  _applyLock() {
-    const locked = this._isLocked();
-    this.querySelectorAll("[data-edit-ctrl]").forEach((el) => {
-      if ("disabled" in el) el.disabled = locked;
-    });
-    // Entries that only open a popup (Notifications, Device Time) are dimmed.
-    this.querySelectorAll("[data-tg-open], [data-clock-pick]").forEach((el) =>
-      el.classList.toggle("is-disabled", locked)
-    );
-
-    const btn = this.querySelector("[data-mode-edit]");
-    if (btn) {
-      btn.classList.toggle("is-locked", locked);
-      btn.innerHTML = locked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN;
-      const label = locked ? "Unlock editing" : "Lock editing";
-      btn.title = label;
-      btn.setAttribute("aria-label", label);
-      btn.setAttribute("aria-pressed", String(locked));
-    }
-
-    const note = this.querySelector("[data-lock-note]");
-    if (note) note.hidden = !locked;
   }
 
   _wireWifiPager() {

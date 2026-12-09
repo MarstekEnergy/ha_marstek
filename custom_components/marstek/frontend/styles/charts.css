@@ -190,3 +190,20 @@
   font-size: 13px;
   text-align: center;
 }
+
+/* Retry link inside a chart placeholder: quiet, underlined, inherits size. */
+.mk-ph-retry {
+  background: none;
+  border: none;
+  padding: 0;
+  margin-left: 6px;
+  color: var(--mk-text-strong);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mk-ph-retry:hover {
+  color: var(--mk-text);
+}

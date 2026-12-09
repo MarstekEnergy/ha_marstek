@@ -10,8 +10,8 @@
  *   - only enabled rows take part in the overlap test, so a switched-off row
  *     can be saved even when it spans everything; switching it back on runs
  *     the same checks first and refuses with a toast when it conflicts
- *   - a row can be deleted at any time, and the table holds at most 8 rules;
- *     the device's spare ``tim_9`` slot does not count towards that limit
+ *   - a row can be deleted at any time, and the table holds at most 9 rules;
+ *     the device's spare ``tim_9`` slot is never displayed or counted
  *   - the power cap follows the type: charge is bounded by Maximum Charge
  *     Power (2500 W until the device reports its cap), discharge by Maximum
  *     Grid Power (800 W by default)
@@ -27,10 +27,10 @@ export const DAY_LABELS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 
 /** 24-hour HH:MM, the format the device takes. */
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-/** Usable rows; the spare ``tim_9`` row is left out of the count. */
-const MAX_RULES = 8;
-/** Device slot 9 is the spare ``tim_9`` row: writable and kept in place, but
- * it is not one of the eight series the Manual schedule can run. */
+/** The device numbers its Manual slots 0-9; the app shows nine, never tim_9. */
+const MAX_RULES = 9;
+/** Device slot 9 is the spare ``tim_9`` row: never displayed, but a written
+ * row may carry it, so it stays a valid ``time_num`` when numbering rows. */
 const SPARE_SLOT = 9;
 const POWER_MIN = 100;
 /** Fallbacks until the device reports the matching setting. */
@@ -181,11 +181,9 @@ const validate = (rule, rules, limits = {}) => {
  * into read-only mode have to pass the same checks as the ones that were.
  */
 export function firstProblem(rules, limits = {}) {
-  // A device readback can carry more rows than the eight series it may run,
-  // so confirm has to reject an over-full table instead of letting the
-  // service call fail with a generic error.
-  const counted = rules.filter((rule) => Number(rule.time_num) !== SPARE_SLOT).length;
-  if (counted > MAX_RULES) {
+  // Confirm has to reject an over-full table instead of letting the service
+  // call fail with a generic error.
+  if (rules.length > MAX_RULES) {
     return `A manual schedule holds at most ${MAX_RULES} rules.`;
   }
   for (const rule of rules) {
@@ -334,16 +332,15 @@ export function renderSchedule(rules, limits = {}) {
  * @param {HTMLElement} table element returned under `.mk-mtable`
  * @param {Array<object>} rules mutated in place
  * @param {{ chargeMax?: number, dischargeMax?: number }} [limits]
+ * @returns {{ commitEditing: () => boolean }} finishes the row in edit mode
  */
 export function wireSchedule(table, rules, limits = {}) {
   const rowsEl = table.querySelector("[data-rows]");
   /** Row currently in edit mode, `null` when every row is read-only. */
   let editingId = null;
 
-  /** Rules that count against the eight-series limit; the spare slot does not. */
-  const counted = () =>
-    rules.filter((rule) => Number(rule.time_num) !== SPARE_SLOT).length;
-  const isFull = () => counted() >= MAX_RULES;
+  /** A full table holds the nine rows the app shows. */
+  const isFull = () => rules.length >= MAX_RULES;
 
   const rerender = () => {
     rowsEl.innerHTML = rows(rules, editingId, limits);
@@ -380,6 +377,10 @@ export function wireSchedule(table, rules, limits = {}) {
       return false;
     }
     editingId = null;
+    // Leave edit mode in the DOM as well: a caller may keep the table open
+    // after committing (the sheet's own Confirm), and the row must not keep
+    // showing its Confirm button.
+    rerender();
     return true;
   };
 
@@ -526,4 +527,8 @@ export function wireSchedule(table, rules, limits = {}) {
   // A stored schedule can already be at the limit, so the add button must
   // start out disabled instead of only being refreshed after an edit.
   refreshAddButton();
+
+  // The sheet's own Confirm writes every row, so it needs the same way to
+  // finish the row that is still being edited.
+  return { commitEditing };
 }

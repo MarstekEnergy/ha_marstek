@@ -1647,35 +1647,6 @@
   color: var(--mk-faint);
 }
 
-/* --- settings guard ------------------------------------------------------ */
-
-.mk-lock-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: var(--mk-muted);
-}
-
-.mk-lock-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-.mk-lock-btn.is-locked {
-  color: var(--mk-cyan);
-}
-
-.mk-lock-note {
-  padding: 10px 16px;
-  border-top: 1px solid var(--mk-hairline);
-  background: var(--mk-fill-4);
-  font-size: 12px;
-  color: var(--mk-muted);
-}
-
 /* --- Telegram notifications dialog --------------------------------------- */
 
 /* Entry row in Device Settings: one tap target like the sheet-backed rows. */
@@ -1683,9 +1654,8 @@
   cursor: pointer;
 }
 
-/* Locking the page dims the entries that only open a popup, and a row whose
-   value this firmware cannot report (the firmware card, DoD, the power caps)
-   is dimmed the same way so it does not look like a live, tappable reading. */
+/* A row whose value this firmware cannot report (the firmware card, DoD, the
+   power caps) is dimmed so it does not look like a live, tappable reading. */
 .mk-row.is-disabled {
   opacity: 0.45;
   pointer-events: none;
@@ -1728,6 +1698,27 @@
 
 .mk-tg-dialog {
   width: min(520px, 100%);
+}
+
+/* BotFather's token warning, placed under the token field where the token is
+   pasted. The amber tint carries the warning; both text lines stay on
+   --mk-text-strong, because 13px amber ink on the tint would only reach 4.32:1
+   and miss WCAG AA. */
+.mk-tg-safety {
+  margin: 2px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 184, 0, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 184, 0, 0.1);
+  color: var(--mk-text-strong);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mk-tg-safety-title {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
 }
 
 .mk-tg-note {

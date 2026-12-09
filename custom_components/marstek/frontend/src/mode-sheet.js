@@ -57,7 +57,7 @@ export function openModeSheet({ root, current, rules = [], limits = {}, onConfir
 
   // The table belongs to Manual: it is shown only while that mode is picked.
   const schedule = card.querySelector("[data-schedule]");
-  wireSchedule(schedule.querySelector(".mk-mtable"), rules, limits);
+  const table = wireSchedule(schedule.querySelector(".mk-mtable"), rules, limits);
   card.querySelectorAll("input[name='mk-work-mode']").forEach((input) => {
     input.addEventListener("change", () => {
       schedule.classList.toggle("is-hidden", input.value !== "manual");
@@ -71,6 +71,10 @@ export function openModeSheet({ root, current, rules = [], limits = {}, onConfir
     // back into read-only mode has to pass the same checks as one they did;
     // the sheet stays open so the offending row can be finished.
     if (mode === "manual") {
+      // The row in edit mode has its own Confirm; the sheet's Confirm must not
+      // write an edit that never went through it. Commit it first (same
+      // validation as its own button) and only then check the whole table.
+      if (!table.commitEditing()) return;
       const problem = firstProblem(rules, limits);
       if (problem) {
         toast(problem, "error");

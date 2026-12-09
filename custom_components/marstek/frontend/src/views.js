@@ -20,8 +20,6 @@ import {
   ICON_CT,
   ICON_FIRMWARE,
   ICON_INFO,
-  ICON_LOCK_CLOSED,
-  ICON_LOCK_OPEN,
   ICON_POWER,
   ICON_SETTINGS,
 } from "./config.js";
@@ -272,12 +270,9 @@ export function clockLabel(d) {
 /**
  * @param {object} d device record
  * @param {object} opts
- * @param {boolean} opts.locked page-level edit guard
  * @param {object|null} opts.tg the Telegram settings snapshot, when loaded
  */
-export function renderSettingsSection(d, { locked = false, tg = null } = {}) {
-  const dis = locked ? " disabled" : "";
-
+export function renderSettingsSection(d, { tg = null } = {}) {
   // The polled value is rendered as text and the row stays read-only: Work Mode,
   // Depth of Discharge, Maximum Charge Power and Maximum Discharge Power only
   // open a sheet (the service call belongs to the sheet), so there is no
@@ -348,7 +343,7 @@ export function renderSettingsSection(d, { locked = false, tg = null } = {}) {
 
   const toggleRow = (label, kind, on) =>
     `<div class="mk-row"><span class="mk-row-k">${esc(label)}</span>` +
-    `<div class="mk-switch${on ? " on" : ""}" role="switch" aria-checked="${on}" tabindex="0" data-tog="${kind}" data-edit-ctrl></div></div>`;
+    `<div class="mk-switch${on ? " on" : ""}" role="switch" aria-checked="${on}" tabindex="0" data-tog="${kind}"></div></div>`;
 
   // UPS is one of the Work Mode select options, so there is no separate switch
   // row for it; the mode sheet lists it alongside Auto and Manual.
@@ -358,7 +353,7 @@ export function renderSettingsSection(d, { locked = false, tg = null } = {}) {
     : "";
   const restartRow = d.entityIds.restart
     ? `<div class="mk-row mk-row--tall"><span class="mk-row-k">Device Restart</span>` +
-      `<button class="mk-btn mk-btn--primary" data-restart data-edit-ctrl${dis}>${ICON_POWER}Restart</button></div>`
+      `<button class="mk-btn mk-btn--primary" data-restart>${ICON_POWER}Restart</button></div>`
     : "";
 
   // The clock is one device-level row: tapping it opens the clock sheet, which
@@ -382,15 +377,9 @@ export function renderSettingsSection(d, { locked = false, tg = null } = {}) {
         `</span></div>`
       : "";
 
-  const lockBtn =
-    `<button class="mk-lock-btn${locked ? " is-locked" : ""}" type="button" data-mode-edit ` +
-    `title="${locked ? "Unlock editing" : "Lock editing"}" aria-pressed="${locked}">` +
-    `${locked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN}</button>`;
-
   return (
     `<section class="mk-section" data-settings>` +
-    sectionHead(ICON_SETTINGS, "Device Settings", lockBtn) +
-    `<div class="mk-lock-note" data-lock-note${locked ? "" : " hidden"}>Editing is locked — tap the padlock to unlock this page.</div>` +
+    sectionHead(ICON_SETTINGS, "Device Settings") +
     modeRow +
     dodRow +
     mcpRow +

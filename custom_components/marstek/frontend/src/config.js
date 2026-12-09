@@ -170,10 +170,3 @@ export const GLYPH_CT =
   '<text x="12" y="12.3" text-anchor="middle" dominant-baseline="central" ' +
   'font-size="6.6" font-weight="600" letter-spacing="0.1" fill="currentColor" stroke="none">CT</text>';
 
-export const ICON_LOCK_OPEN = svg(
-  '<rect x="4.6" y="10.6" width="14.8" height="9.6" rx="2.6"/><path d="M8.4 10.6V7.7a3.6 3.6 0 0 1 7.2 0"/>'
-);
-
-export const ICON_LOCK_CLOSED = svg(
-  '<rect x="4.6" y="10.6" width="14.8" height="9.6" rx="2.6"/><path d="M8.4 10.6V7.4a3.6 3.6 0 0 1 7.2 0v3.2"/><path d="M12 14.4v2.4"/>'
-);

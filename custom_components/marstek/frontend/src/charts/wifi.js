@@ -12,11 +12,16 @@
  * stay empty instead of pretending the link was up.
  */
 import { attachChart, hexToRgba, loadEcharts } from "./base.js";
-import { fetchHistory, holdResample } from "../data.js";
+import { fetchHistoryStrict, holdResample } from "../data.js";
 import { EMPTY, esc, sigTier } from "../util.js";
 
 const STEP_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Monotonic render id; the newest call to renderWifiChart owns the element. */
+let RENDER_SEQ = 0;
 
 /** Zone edges in dBm, matching the three rectangles in the file. */
 const STRONG = -50;
@@ -37,6 +42,21 @@ const hhmm = (ms) => {
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
   return `${String(d.getHours()).padStart(2, "0")}:00`;
+};
+
+/**
+ * Placeholder with a manual retry link.
+ *
+ * The card is only repainted on a DOM rebuild (day switch, device switch,
+ * page load), so whatever lands here sticks around. A transient recorder
+ * miss must therefore be distinguishable from a genuinely empty day, and
+ * both deserve an escape hatch that does not need a full page refresh.
+ */
+const retryPlaceholder = (el, text, onRetry) => {
+  el.innerHTML =
+    `<div class="mk-chart-ph">${esc(text)}<button type="button" class="mk-ph-retry">Retry</button></div>`;
+  const btn = el.querySelector(".mk-ph-retry");
+  if (btn) btn.addEventListener("click", onRetry);
 };
 
 /**
@@ -62,14 +82,39 @@ export async function renderWifiChart({ el, hass, entityId, startMs }) {
     return;
   }
 
+  // Fast pager clicks and retry taps interleave async renders: each call owns
+  // its run through a token stamped on the element, so a slow older response
+  // can never overwrite a newer day's chart or placeholder.
+  const token = ++RENDER_SEQ;
+  el.dataset.renderToken = String(token);
+  const stale = () => !el.isConnected || el.dataset.renderToken !== String(token);
+
   // The axis always spans a full day (00:00 -> 24:00) like the file; data stops
   // at "now" so the future half of today stays empty instead of being invented.
   const dayEnd = startMs + DAY_MS;
   const dataEnd = Math.min(dayEnd, Date.now());
-  const rows = await fetchHistory(hass, entityId, startMs, dataEnd);
+
+  const reload = () => renderWifiChart({ el, hass, entityId, startMs });
+
+  let rows = await fetchHistoryStrict(hass, entityId, startMs, dataEnd);
+  if (stale()) return;
+
+  if (rows == null) {
+    // The recorder query itself failed (websocket hiccup, HA busy). One silent
+    // retry after a beat absorbs the transient case; a persistent failure gets
+    // the retry button instead of masquerading as "no data for this day".
+    await sleep(1500);
+    if (stale()) return;
+    rows = await fetchHistoryStrict(hass, entityId, startMs, dataEnd);
+    if (stale()) return;
+    if (rows == null) {
+      retryPlaceholder(el, "Couldn't load signal history", reload);
+      return;
+    }
+  }
 
   if (!rows.length) {
-    el.innerHTML = '<div class="mk-chart-ph">No WiFi signal history for this day</div>';
+    retryPlaceholder(el, "No WiFi signal history for this day", reload);
     return;
   }
 

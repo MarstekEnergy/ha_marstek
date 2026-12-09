@@ -102,6 +102,11 @@ export function openTgBotSheet({ root, snapshot, onSave }) {
       `<label class="mk-tg-field"><span>Bot token</span>` +
       `<input class="mk-tg-input" type="password" data-tg-token autocomplete="off" spellcheck="false" ` +
       `placeholder="${bot.has_token ? "Paste a new token to replace" : "Token from @BotFather"}"></label>` +
+      `<div class="mk-tg-safety" role="note">` +
+      `<span class="mk-tg-safety-title">Bot token safety</span>` +
+      `A token works like a password. Anyone can use this token to control your ` +
+      `bot, and your account will be held responsible if the bot violates the ` +
+      `Telegram Terms of Service. If it leaks, revoke it in @BotFather.</div>` +
       `<label class="mk-tg-field"><span>Proxy (optional)</span>` +
       `<input class="mk-tg-input" type="text" data-tg-proxy-input autocomplete="off" spellcheck="false" ` +
       `value="${esc(bot.proxy || "")}" placeholder="http://192.168.1.5:7890"></label>` +
@@ -540,6 +545,10 @@ export function openNotificationsSheet({
     title: "Notifications",
     className: "mk-tg-dialog",
     body:
+      // A one-line reminder on the way in; the full BotFather warning lives
+      // where the token is actually pasted (openTgBotSheet).
+      `<div class="mk-tg-note">Anyone who has your bot token can control the ` +
+      `bot. Tokens are stored in Home Assistant and never shown again.</div>` +
       `<div data-tg-settings></div>` +
       `<div class="mk-sheet-foot mk-tg-foot">` +
       `<button class="mk-ghost" type="button" data-tg-done>Done</button></div>` +

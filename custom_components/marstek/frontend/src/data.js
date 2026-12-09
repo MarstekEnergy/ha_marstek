@@ -13,14 +13,16 @@
 /* --- recorder ------------------------------------------------------------- */
 
 /**
- * Numeric history for one entity, as [{t, v}] sorted by time.
+ * Core recorder query for numeric history, as [{t, v}] sorted by time.
  *
- * history_during_period returns full State objects unless minimal_response is
- * set, in which case each entry is a [state, last_changed, last_updated] tuple
- * with unix-second timestamps. Both shapes (plus a compressed {s, lu} form) are
- * parsed here so the chart code only ever sees {t, v}.
+ * Returns `null` when the websocket call itself failed — distinguishable from
+ * an empty-but-valid day, which callers see as `[]`. history_during_period
+ * returns full State objects unless minimal_response is set, in which case
+ * each entry is a [state, last_changed, last_updated] tuple with unix-second
+ * timestamps. Both shapes (plus a compressed {s, lu} form) are parsed here so
+ * the chart code only ever sees {t, v}.
  */
-export async function fetchHistory(hass, entityId, startMs, endMs) {
+async function queryHistory(hass, entityId, startMs, endMs) {
   try {
     const res = await hass.callWS({
       type: "history/history_during_period",
@@ -31,28 +33,50 @@ export async function fetchHistory(hass, entityId, startMs, endMs) {
       minimal_response: false,
       no_attributes: true,
     });
-    const list = (res && res[entityId]) || [];
-    return list
-      .map((p) => {
-        if (Array.isArray(p)) {
-          return { t: p[2] * 1000, v: p[0] == null || p[0] === "" ? Number.NaN : Number(p[0]) };
-        }
-        const raw = p.state != null ? p.state : p.s;
-        const lu = p.last_updated != null ? p.last_updated : p.lu;
-        const t = typeof lu === "number" ? lu * 1000 : new Date(lu).getTime();
-        // A null / empty state (unknown, unavailable, or a compressed row that
-        // repeats the previous state) must not become Number(null) === 0: that
-        // invents a real 0 W sample and makes the chart prefer the signed
-        // series over the battery_power fallback.
-        const v =
-          raw == null || raw === "" ? Number.NaN : Number(raw);
-        return { t, v };
-      })
-      .filter((p) => Number.isFinite(p.t) && !Number.isNaN(p.v));
+    return (res && res[entityId]) || [];
   } catch (err) {
     console.error("[marstek-panel] history fetch failed for", entityId, err);
-    return [];
+    return null;
   }
+}
+
+/**
+ * Numeric history, or [] when the recorder query failed: callers that only
+ * want "draw it or say there is nothing" keep the old forgiving contract.
+ */
+export async function fetchHistory(hass, entityId, startMs, endMs) {
+  const list = (await queryHistory(hass, entityId, startMs, endMs)) || [];
+  return list
+    .map(parseHistoryPoint)
+    .filter((p) => Number.isFinite(p.t) && !Number.isNaN(p.v));
+}
+
+/**
+ * Numeric history, or `null` when the recorder query failed. Charts use this
+ * to tell "the day has no data" apart from "the ask went wrong" — the first
+ * is a fact, the second deserves a retry.
+ */
+export async function fetchHistoryStrict(hass, entityId, startMs, endMs) {
+  const list = await queryHistory(hass, entityId, startMs, endMs);
+  if (list == null) return null;
+  return list
+    .map(parseHistoryPoint)
+    .filter((p) => Number.isFinite(p.t) && !Number.isNaN(p.v));
+}
+
+function parseHistoryPoint(p) {
+  if (Array.isArray(p)) {
+    return { t: p[2] * 1000, v: p[0] == null || p[0] === "" ? Number.NaN : Number(p[0]) };
+  }
+  const raw = p.state != null ? p.state : p.s;
+  const lu = p.last_updated != null ? p.last_updated : p.lu;
+  const t = typeof lu === "number" ? lu * 1000 : new Date(lu).getTime();
+  // A null / empty state (unknown, unavailable, or a compressed row that
+  // repeats the previous state) must not become Number(null) === 0: that
+  // invents a real 0 W sample and makes the chart prefer the signed
+  // series over the battery_power fallback.
+  const v = raw == null || raw === "" ? Number.NaN : Number(raw);
+  return { t, v };
 }
 
 /**

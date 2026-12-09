@@ -11,19 +11,44 @@ import { asset, esc } from "../util.js";
 
 /* --- bundle loading ------------------------------------------------------- */
 
+/**
+ * Inject a classic `<script>` and resolve with the element once it has run.
+ *
+ * A script that errored will never fire `load`, so its node is removed before
+ * rejecting; callers that find the expected global missing remove the node too.
+ */
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = () => resolve(s);
+    s.onerror = () => {
+      s.remove();
+      reject(new Error(`${src.split("/").pop()} load failed`));
+    };
+    document.head.appendChild(s);
+  });
+}
+
 let echartsPromise = null;
 
 /** Resolve window.echarts, injecting the bundle on first use. */
 export function loadEcharts() {
   if (window.echarts) return Promise.resolve(window.echarts);
   if (!echartsPromise) {
-    echartsPromise = new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = asset("echarts.min.js");
-      s.onload = () => resolve(window.echarts);
-      s.onerror = () => reject(new Error("echarts load failed"));
-      document.head.appendChild(s);
-    });
+    echartsPromise = loadScript(asset("echarts.min.js"))
+      .then((script) => {
+        if (window.echarts) return window.echarts;
+        script.remove();
+        throw new Error("echarts global missing after load");
+      })
+      .catch((err) => {
+        // A rejected promise must not stay cached: a transient 404 or a
+        // dropped connection would otherwise make every later chart render
+        // replay the same rejection, with no way to retry short of a reload.
+        echartsPromise = null;
+        throw err;
+      });
   }
   return echartsPromise;
 }
@@ -40,31 +65,36 @@ let litepickerPromise = null;
 export function loadLitepicker(node) {
   if (window.Litepicker) return Promise.resolve(window.Litepicker);
   if (!litepickerPromise) {
-    litepickerPromise = new Promise((resolve, reject) => {
-      // The calendar is inserted next to the panel, i.e. inside HA's shadow
-      // tree, so its stylesheet is inlined there rather than linked: a <link>
-      // inside a shadow root is not reliably applied and would leave the picker
-      // unstyled.
-      const root = node && node.getRootNode ? node.getRootNode() : document;
-      const target = root.head || root;
-      fetch(asset("litepicker.css"), { cache: "reload" })
-        .then((r) => (r.ok ? r.text() : ""))
-        .catch(() => "")
-        .then((css) => {
-          if (!css.trim()) return;
-          if (target.querySelector && target.querySelector("[data-mk-litepicker-css]")) return;
-          const style = document.createElement("style");
-          style.setAttribute("data-mk-litepicker-css", "");
-          style.textContent = css;
-          target.appendChild(style);
-        });
+    // The calendar is inserted next to the panel, i.e. inside HA's shadow
+    // tree, so its stylesheet is inlined there rather than linked: a <link>
+    // inside a shadow root is not reliably applied and would leave the picker
+    // unstyled.
+    const root = node && node.getRootNode ? node.getRootNode() : document;
+    const target = root.head || root;
+    fetch(asset("litepicker.css"), { cache: "reload" })
+      .then((r) => (r.ok ? r.text() : ""))
+      .catch(() => "")
+      .then((css) => {
+        if (!css.trim()) return;
+        if (target.querySelector && target.querySelector("[data-mk-litepicker-css]")) return;
+        const style = document.createElement("style");
+        style.setAttribute("data-mk-litepicker-css", "");
+        style.textContent = css;
+        target.appendChild(style);
+      });
 
-      const s = document.createElement("script");
-      s.src = asset("litepicker.js");
-      s.onload = () => resolve(window.Litepicker);
-      s.onerror = () => reject(new Error("litepicker load failed"));
-      document.head.appendChild(s);
-    });
+    litepickerPromise = loadScript(asset("litepicker.js"))
+      .then((script) => {
+        if (window.Litepicker) return window.Litepicker;
+        script.remove();
+        throw new Error("litepicker global missing after load");
+      })
+      .catch((err) => {
+        // Same as loadEcharts: a failed injection must be retryable, otherwise
+        // the date picker stays broken for the lifetime of the panel.
+        litepickerPromise = null;
+        throw err;
+      });
   }
   return litepickerPromise;
 }
