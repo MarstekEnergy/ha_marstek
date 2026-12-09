@@ -725,6 +725,27 @@ async def test_callback_answers_only_after_authorisation(hass) -> None:
     assert order == ["notice"]
 
 
+async def test_unbound_chat_never_inherits_a_single_device(hass) -> None:
+    """A chat must be approved under a device; one unit is not adopted implicitly."""
+    from custom_components.marstek.telegram.bot import MarstekTelegramBot
+    from custom_components.marstek.telegram.const import DATA_RUNTIME
+    from custom_components.marstek.telegram.runtime import DeviceRuntime
+    from custom_components.marstek.telegram.settings import Chat
+
+    class _Store:
+        chats = (Chat(1, "Unbound"), Chat(2, "Bound", "dev-1"))
+
+    device = DeviceRuntime(entry_id="entry-1", device_id="dev-1", name="Venus")
+    hass.data[DATA_RUNTIME] = SimpleNamespace(entries={"entry-1": device})
+    bot = MarstekTelegramBot(hass, _Store())
+
+    # The unbound chat is neither a recipient nor chartable, even when only
+    # one device exists.
+    assert [chat.id for chat in bot._recipients("dev-1")] == [2]
+    assert bot._runtime_for_chat(1) is None
+    assert bot._runtime_for_chat(2) is device
+
+
 async def test_cancelled_save_still_reconfigures(hass, monkeypatch) -> None:
     """A request cancelled mid-write must not strand the new token."""
     import asyncio

@@ -96,7 +96,7 @@ The restart is required because the Python modules are only loaded on startup. T
 The integration runs one Telegram bot for all Marstek devices. Polling only starts after a token is saved under **Device Settings -> Notifications** in the panel. Those settings are administrator-only at the API: reading the snapshot, saving and sending a test message are all rejected for a non-admin user, so the row is visible but has nothing to show. The token can also be removed from the same sheet.
 
 - The bot token and an optional HTTP proxy are saved from the panel. A changed token is validated with `getMe` before anything is written; a proxy-only save does not re-check the token.
-- Chats are authorized per device: a chat only receives the alerts and `/energy` chart of the device it was approved under, and chats that message the bot without approval appear in the panel as pending. With a single configured device an unbound chat is treated as belonging to it; with two or more devices such a chat gets nothing.
+- Chats are authorized per device: a chat only receives the alerts and `/energy` chart of the device it was approved under, and chats that message the bot without approval appear in the panel as pending.
 - Low battery alerts use one threshold (20 % by default) and a repeat interval (15 minutes by default; `0` disables repeats). The *Only when discharging* rule is on by default and can be turned off. Thresholds re-arm 2 % above the level, so a battery hovering at the threshold does not spam.
 - `/energy` charts today, `/energy 11-30` or a full date (`2025-11-30`) charts that single day (not a multi-day range), `/id` prints the chat id, and `/help` lists the commands. A test message can also be sent from the panel, to the chats bound to the selected device.
 

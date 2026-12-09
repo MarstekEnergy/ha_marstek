@@ -520,24 +520,22 @@ class MarstekTelegramBot:
         ]
 
     def _runtime_for_chat(self, chat_id: int) -> DeviceRuntime | None:
-        """The device a chat is bound to, or the only device when unbound.
+        """The device a chat is bound to, or None when it has no binding.
 
-        Chats are bound in the panel (Notifications → Chat IDs), so with two
-        units no chat ever charts or alerts for the wrong one. A chat that has
-        no binding yet only resolves when the ambiguity does not exist.
+        Chats are bound in the panel (Notifications → Chat IDs), so a chat
+        never charts or alerts for a unit it was not approved under.
         """
         chat = next((item for item in self.store.chats if item.id == chat_id), None)
         device_id = chat.device_id if chat else ""
-        entries = self._runtimes()
-        if device_id:
-            found = next(
-                (item for item in entries if item.device_id == device_id), None
-            )
-            # A unit whose entry is offline or still retrying has no alert
-            # engine, but its recorder history is still chartable, so read the
-            # entity ids from the registry instead of refusing the request.
-            return found if found is not None else self._registry_runtime(device_id)
-        return entries[0] if len(entries) == 1 else None
+        if not device_id:
+            return None
+        found = next(
+            (item for item in self._runtimes() if item.device_id == device_id), None
+        )
+        # A unit whose entry is offline or still retrying has no alert
+        # engine, but its recorder history is still chartable, so read the
+        # entity ids from the registry instead of refusing the request.
+        return found if found is not None else self._registry_runtime(device_id)
 
     def _registry_runtime(self, device_id: str) -> DeviceRuntime | None:
         """Build a read-only runtime for a device with no live entry."""
@@ -556,14 +554,9 @@ class MarstekTelegramBot:
         chats = self.store.chats
         if device_id is None:
             return chats
-        # An unbound chat only hears from a device when there is exactly one,
-        # which keeps a single-unit install working without a binding.
-        single = len(self._runtimes()) == 1
-        return tuple(
-            chat
-            for chat in chats
-            if chat.device_id == device_id or (not chat.device_id and single)
-        )
+        # Only chats approved under this device hear from it; an unbound chat
+        # is not silently adopted by whichever device happens to be configured.
+        return tuple(chat for chat in chats if chat.device_id == device_id)
 
     def recipients_for(self, device_id: str | None) -> tuple[Any, ...]:
         """Chats that would receive this device's alerts right now.
