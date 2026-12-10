@@ -151,7 +151,7 @@ On the device page (**Settings -> Devices & Services -> *your Marstek device* ->
 
 - AI and Passive mode are configured in the Marstek app and are read-only here. Manual mode can be selected, but its schedule is edited through the service or the panel.
 - Venus G, Venus C, Venus E mini and other devices are not supported yet; support for them is planned.
-- The Maximum charge power and Maximum Grid power selects offer only the 800 W baseline and the model's highest tier. The service accepts the full documented list (800, 1200, 1500, 2200, 2500 W) where the model supports it.
+- The Maximum charge power and Maximum Grid power selects offer only the 800 W baseline and the model's highest tier. The service accepts the full documented list (800, 1200, 1500, 2200, 2500 W) where the model supports it. Manual schedule slots are capped by these two settings as well: charge slots cannot exceed Maximum charge power, discharge slots cannot exceed Maximum Grid power, and both the panel and `marstek.set_manual_schedule` reject a slot above the cap.
 - Without `Sys.GetInfo`, the panel marks the DOD, maximum charge power and maximum Grid power rows as *Not supported by this firmware*; without `Err.Get`, fault sensors and fault cards are unavailable; without `Time.Get`/`Time.Set`, the clock row is disabled.
 - The panel needs the Recorder integration. The month chart additionally needs long-term statistics, and the raw-history ranges are limited by your Recorder retention.
 - The Telegram bot needs outbound HTTPS to `api.telegram.org`. A proxy can be configured in the panel.
