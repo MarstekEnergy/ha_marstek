@@ -10,7 +10,7 @@ A local [Home Assistant](https://www.home-assistant.io) integration for [Marstek
 - Venus A (VNSA-0)
 - Venus D (VNSD-0)
 
-Setup rejects any other device type with *This Marstek device type is not currently supported*. Support for more models, including but not limited to Venus C and Venus E mini, will be added in future releases.
+Setup rejects any other device type with *This Marstek device type is not currently supported*. Support for more models, including but not limited to Venus G, Venus C and Venus E mini, will be added in future releases.
 
 ![](https://raw.githubusercontent.com/MarstekEnergy/ha_marstek/feature/sidebar-panel-wip/docs/images/panel.png)
 
@@ -150,7 +150,7 @@ On the device page (**Settings -> Devices & Services -> *your Marstek device* ->
 ## Known limitations
 
 - AI and Passive mode are configured in the Marstek app and are read-only here. Manual mode can be selected, but its schedule is edited through the service or the panel.
-- Venus C and Venus E mini are not supported yet; support for more models, including these, is planned.
+- Venus G, Venus C and Venus E mini are not supported yet; support for more models, including these, is planned.
 - The Maximum charge power and Maximum Grid power selects offer only the 800 W baseline and the model's highest tier. The service accepts the full documented list (800, 1200, 1500, 2200, 2500 W) where the model supports it.
 - Without `Sys.GetInfo`, the panel marks the DOD, maximum charge power and maximum Grid power rows as *Not supported by this firmware*; without `Err.Get`, fault sensors and fault cards are unavailable; without `Time.Get`/`Time.Set`, the clock row is disabled.
 - The panel needs the Recorder integration. The month chart additionally needs long-term statistics, and the raw-history ranges are limited by your Recorder retention.
