@@ -14,6 +14,14 @@ Setup rejects any other device type with *This Marstek device type is not curren
 
 ![](https://raw.githubusercontent.com/MarstekEnergy/ha_marstek/feature/sidebar-panel-wip/docs/images/panel.png)
 
+## Firmware differences
+
+Older firmware answers some documented methods with *method not found* (`Err.Get` on some Venus A builds, for example). The integration takes that answer as final only: entities that depend on the missing method are not created (fault sensors, clock offset, sync button), and panel rows that need `Sys.GetInfo` show *Not supported by this firmware* instead of a sheet. A timeout, a malformed reply or a missing field is never treated as "unsupported", so a weak Wi-Fi link cannot silently hide a control.
+
+Nothing is inferred from version numbers. After a firmware update, wait 2–3 minutes for the device to come back online, then press **Restart** (it clears the stored capability verdicts and rebuilds the entity set on the next poll) or reload the integration. If a method that used to work stops answering and the device also reports a new firmware version, the integration re-reads the version and reloads the entry by itself.
+
+`Time.Get`/`Time.Set`, `Sys.GetInfo`, `Set.MaxChargePower` and `Err.Get` are newer methods, so older firmware may not answer them.
+
 ## Features
 
 ### Monitoring
@@ -50,14 +58,6 @@ The integration adds a **Marstek** entry to the sidebar. It shows one device at 
 - Notifications settings for the Telegram bot (administrator only).
 
 Charts read Home Assistant Recorder history, and the month range uses long-term statistics, so the Recorder integration must be enabled for them to show data.
-
-## Firmware differences
-
-Older firmware answers some documented methods with *method not found* (`Err.Get` on some Venus A builds, for example). The integration takes that answer as final only: entities that depend on the missing method are not created (fault sensors, clock offset, sync button), and panel rows that need `Sys.GetInfo` show *Not supported by this firmware* instead of a sheet. A timeout, a malformed reply or a missing field is never treated as "unsupported", so a weak Wi-Fi link cannot silently hide a control.
-
-Nothing is inferred from version numbers. After a firmware update, wait 2–3 minutes for the device to come back online, then press **Restart** (it clears the stored capability verdicts and rebuilds the entity set on the next poll) or reload the integration. If a method that used to work stops answering and the device also reports a new firmware version, the integration re-reads the version and reloads the entry by itself.
-
-`Time.Get`/`Time.Set`, `Sys.GetInfo`, `Set.MaxChargePower` and `Err.Get` are newer methods, so older firmware may not answer them.
 
 ## Prerequisites
 
