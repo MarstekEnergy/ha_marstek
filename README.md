@@ -118,7 +118,7 @@ If the clock is off or a daylight-saving switch was missed, pick a clock mode fr
 
 If the firmware does not implement `Time.Get`, the row stays in *Device Settings* but is greyed out with *Not supported*; while that verdict stands, no clock read or write is attempted.
 
-## Services
+### Services
 
 The services and their parameters are documented in the bundled [Marstek Device Local API](<docs/Marstek Device Local API_EN (Rev3.1.2).pdf>) document.
 
