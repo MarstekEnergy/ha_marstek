@@ -158,21 +158,6 @@ On the device page (**Settings -> Devices & Services -> *your Marstek device* ->
 - After enabling the local API in the Marstek app, do not control the device from the app and this integration at the same time; overlapping commands can conflict.
 - A device can stop answering one UDP source port until it is power-cycled; the integration detects this and rebinds automatically, but the final recovery may need a power cycle.
 
-## Development
-
-The integration targets Home Assistant 2026.10 and Python 3.14. It imports `aiomarstek==0.3.2` and `icmplib==3.0.4`, and the test suite uses `pytest-homeassistant-custom-component`.
-
-```bash
-python -m pytest
-python -m mypy
-ruff check .
-ruff format --check .
-codespell custom_components tests README.md
-npm run test:js
-```
-
-The panel is plain ES modules and CSS with no build step; ECharts and the date picker are vendored under `custom_components/marstek/frontend/`. The GitHub workflow runs lint, the frontend tests, pytest with coverage and mypy.
-
 ## Acknowledgements
 
 We would like to thank [@DominusEcho](https://github.com/DominusEcho), [@uid0c0der](https://github.com/uid0c0der) and [@craimasjien](https://github.com/craimasjien) for their contributions to this integration.
