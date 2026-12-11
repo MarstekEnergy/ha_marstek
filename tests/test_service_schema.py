@@ -197,6 +197,13 @@ def test_build_manual_slots_rejects_duplicate_time_num() -> None:
         service_schema.build_manual_slots(payload)
 
 
+def test_build_manual_slots_rejects_a_table_without_an_active_rule() -> None:
+    """Entering UPS disables the rows, so one must stay active to restore."""
+    payload = {"slots": [{**MANUAL_SLOTS["slots"][0], "enable": 0}]}
+    with pytest.raises(vol.Invalid, match="at least one enabled"):
+        service_schema.build_manual_slots(payload)
+
+
 def test_build_manual_slots_rejects_overnight_window() -> None:
     """The panel offers no overnight window, so end must follow start."""
     payload = {

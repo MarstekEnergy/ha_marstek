@@ -17,7 +17,6 @@ from aiomarstek import (
     MarstekSetError,
     MarstekUDPClient,
     normalize_ip_address,
-    power_versions_for,
 )
 from homeassistant.components.frontend import async_remove_panel
 from homeassistant.components.http.server import StaticPathConfig
@@ -55,6 +54,7 @@ from .const import (
     PANEL_URL_PATH,
     STATIC_URL_PATH,
     TIME_SYNC_OFF,
+    power_version_options,
 )
 from .coordinator import (
     MARSTEK_UDP_CLIENT,
@@ -430,7 +430,7 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         version = int(call.data[ATTR_POWER_VERSION])
 
         def check_supported(coordinator: MarstekDataUpdateCoordinator) -> None:
-            allowed = power_versions_for(coordinator.device_info.device_type)
+            allowed = power_version_options(coordinator.device_info.device_type)
             if version not in allowed:
                 raise ServiceValidationError(
                     f"Power version {version} W is not supported for "

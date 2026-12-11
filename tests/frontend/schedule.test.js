@@ -229,6 +229,12 @@ test("firstProblem caps the table at the nine rows the app shows", () => {
   assert.match(firstProblem(ten), /at most 9 rules/);
 });
 
+test("firstProblem needs at least one active rule", () => {
+  assert.match(firstProblem([]), /at least one active rule/);
+  assert.match(firstProblem([rule({ enabled: false })]), /at least one active rule/);
+  assert.equal(firstProblem([rule({ enabled: false }), rule({ id: 2 })]), null);
+});
+
 test("sameSchedule ignores slot order, time_num and enable encoding", () => {
   const base = [
     {

@@ -323,7 +323,7 @@
         },
         "set_manual_schedule": {
             "name": "Set manual schedule",
-            "description": "Replace the Manual-mode time schedule. Power is signed: negative charges, positive discharges."
+            "description": "Replace the Manual-mode time schedule. Power is signed: negative charges, positive discharges; at least one series must be enabled."
         },
         "set_time_sync_mode": {
             "name": "Set clock sync mode",

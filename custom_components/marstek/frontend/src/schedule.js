@@ -186,6 +186,12 @@ export function firstProblem(rules, limits = {}) {
   if (rules.length > MAX_RULES) {
     return `A manual schedule holds at most ${MAX_RULES} rules.`;
   }
+  // The firmware disables every row when the device enters UPS and the
+  // integration writes the enabled rows back on the next Manual switch, so a
+  // table with no active rule could never be restored.
+  if (!rules.some((rule) => rule.enabled)) {
+    return "A manual schedule needs at least one active rule.";
+  }
   for (const rule of rules) {
     const problem = validate(rule, rules, limits);
     if (problem) return problem;

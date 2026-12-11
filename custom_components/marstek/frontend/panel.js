@@ -886,12 +886,10 @@ class MarstekPanel extends HTMLElement {
               ? modeAttrs.manual_slots
               : [];
             const slots = slotsFromRules(rules);
-            // The service rejects an empty list because a Manual unit always
-            // runs some schedule, so deleting every row cannot be written.
-            if (mode === "manual" && slots.length === 0 && stored.length > 0) {
-              toast("A Manual schedule needs at least one rule.", "error");
-              return;
-            }
+            // The sheet's own validation already refuses a table with no
+            // active rule: the firmware disables every row when the device
+            // enters UPS, so an all-disabled schedule leaves nothing to
+            // restore on the next Manual switch.
             const scheduleChanged =
               mode === "manual" && slots.length > 0 && !sameSchedule(slots, stored);
             const modeChanged = mode !== current;

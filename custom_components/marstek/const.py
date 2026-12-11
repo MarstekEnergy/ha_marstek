@@ -16,8 +16,33 @@ from aiomarstek import (
 from aiomarstek import (
     DOD_MIN as DOD_MIN,
 )
+from aiomarstek import (
+    power_versions_for,
+)
 
 DOMAIN: Final = "marstek"
+
+# Set.Ver and Set.MaxChargePower both take a bare watt figure, and the Open API
+# documents a per-model top tier. A firmware can accept more than the documented
+# figure: a Venus D on EMS 1511 takes and reports 2500 W for both settings while
+# the documented Set.Ver top tier for the model is 2200 W. These overrides are
+# measured on the device, not guessed, and only add a tier the model keeps its
+# documented ones for.
+POWER_TOP_TIER_OVERRIDES: Final[dict[str, int]] = {
+    "VNSD-0": 2500,
+    "VenusD": 2500,
+    "Venus D": 2500,
+}
+
+
+def power_version_options(device_type: str) -> tuple[int, ...]:
+    """Return the documented power tiers plus any firmware-verified top tier."""
+    documented = power_versions_for(device_type)
+    top = POWER_TOP_TIER_OVERRIDES.get(device_type)
+    if top is None or top in documented:
+        return documented
+    return (*documented, top)
+
 
 # Normal polling interval. The rebind cooldown slows a device that ignores every
 # new source port to REBIND_BACKOFF_INTERVAL; a successful poll restores this.

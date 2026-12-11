@@ -46,7 +46,9 @@ set_manual_schedule:
     Replace the Manual-mode time schedule. Each slot is sent as its own
     ES.SetMode, which also switches the device to Manual. Power is signed:
     negative charges, positive discharges. Slots that are not listed keep the
-    values already on the device.
+    values already on the device. At least one series must be enabled: the
+    firmware disables the whole table when the device enters UPS, and the
+    enabled rows are written back on the next Manual switch.
   target:
     entity:
       integration: marstek

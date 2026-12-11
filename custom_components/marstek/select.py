@@ -4,9 +4,10 @@ from typing import override
 
 from aiomarstek import (
     MODE_MANUAL,
+    MODE_UPS,
+    MarstekManualSlot,
     MarstekModeConfig,
     MarstekSetError,
-    power_versions_for,
 )
 from homeassistant.components.select import (
     SelectEntity,
@@ -16,19 +17,20 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import SELECTABLE_MODE_OPTIONS
+from .const import SELECTABLE_MODE_OPTIONS, power_version_options
 from .coordinator import MarstekConfigEntry, MarstekDataUpdateCoordinator
 from .entity import MarstekEntity
 
 # The power selects are a two-position choice: the documented 800 W baseline
-# plus the model's highest tier. The tiers themselves come from the library's
-# per-model power-version table (Venus A 1500, Venus D 2200, Venus E 2500).
+# plus the model's highest tier (Venus A 1500, Venus D 2500, Venus E 2500).
+# The tiers come from the library's per-model table plus the firmware-verified
+# override in const.py.
 POWER_BASELINE_W = 800
 
 
 def _two_tier_options(device_type: str) -> list[str]:
     """Return the 800 W baseline and this model's highest power tier."""
-    versions = power_versions_for(device_type)
+    versions = power_version_options(device_type)
     options = [str(POWER_BASELINE_W)]
     highest = str(max(versions))
     if highest not in options:
@@ -66,9 +68,11 @@ class MarstekModeSelect(MarstekSelect):
     switch. AI and Passive are configured in the Marstek app; the device-mode
     sensor reports every mode.
 
-    Selecting Manual sends the mode on its own: the device keeps whatever time
-    slots it already holds, and the panel writes a new schedule through the
-    ``set_manual_schedule`` service instead of re-sending one here.
+    Selecting Manual sends the mode on its own while the device's time slots
+    are intact: they stay as they are, and the panel writes a new schedule
+    through the ``set_manual_schedule`` service instead of re-sending one
+    here. After a UPS period the firmware has disabled every row, so the
+    switch writes the active rows back (see :meth:`_async_write_mode`).
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
@@ -103,15 +107,35 @@ class MarstekModeSelect(MarstekSelect):
         # reading, so the select moves as soon as the command lands.
         self._attr_current_option = self.coordinator.display_value("device_mode", mode)
 
+    def _manual_restore_slots(self) -> tuple[MarstekManualSlot, ...]:
+        """Rows to write back after the firmware disabled them for UPS.
+
+        Only the rows the table calls active are sent: a row the user switched
+        off must stay off. ``manual_slots`` leads with a write the device just
+        acknowledged, so the table here is the one the panel shows.
+        """
+        schedule = self.coordinator.manual_slots or ()
+        return tuple(slot for slot in schedule if slot.enable)
+
     async def _async_write_mode(self, mode: str) -> None:
         """Ask the device to switch to a mode.
 
-        Manual is sent without a schedule: ES.SetMode takes the mode alone and
-        leaves the device's own time slots untouched. Auto, UPS and the rest go
-        through a full mode config; UPS carries ``ups_cfg`` with enable=1.
+        Manual is sent without a schedule when the slots are intact; after a
+        UPS period the firmware has disabled every row, so switching back has
+        to write the active rows again. Each ES.SetMode carries ``mode`` with
+        its single slot, which is what makes that write the switch itself.
+        Auto, UPS and the rest go through a full mode config; UPS carries
+        ``ups_cfg`` with enable=1.
         """
         coordinator = self.coordinator
         if mode == MODE_MANUAL:
+            if coordinator.manual_schedule.disabled_by_ups:
+                await coordinator.udp_client.set_manual_schedule(
+                    coordinator.device_ip,
+                    self._manual_restore_slots(),
+                    port=coordinator.device_port,
+                )
+                return
             await coordinator.udp_client.set_manual_mode(
                 coordinator.device_ip,
                 port=coordinator.device_port,
@@ -127,14 +151,34 @@ class MarstekModeSelect(MarstekSelect):
     async def async_select_option(self, option: str) -> None:
         """Set the operating mode on the device."""
         mode = option.lower()
+        coordinator = self.coordinator
+        if mode == MODE_MANUAL and not self._manual_restore_slots():
+            # A bare set_manual_mode() runs whatever the device holds; with no
+            # active rule that is nothing, and the switch would look broken.
+            # This happens after the UPS wipe (flag set), and also when the
+            # table itself was stored all-disabled -- a device in Manual whose
+            # rows were switched off in the app, or a copy persisted before
+            # the wipe was stopped from overwriting the table. An unknown
+            # table is left alone: the device may still hold rows this
+            # integration has never seen.
+            schedule = coordinator.manual_slots
+            if coordinator.manual_schedule.disabled_by_ups or schedule is not None:
+                reason = (
+                    "the device disabled the schedule when it entered UPS"
+                    if coordinator.manual_schedule.disabled_by_ups
+                    else "the stored table has no enabled series"
+                )
+                raise HomeAssistantError(
+                    f"Manual mode needs at least one active rule: {reason}. "
+                    "Enable one in the panel first."
+                )
         self._attr_current_option = option
         self.async_write_ha_state()
-        coordinator = self.coordinator
         try:
             # ``expect`` keeps the option bounded: if the device acknowledges the
             # command and then keeps its old mode, the pending value expires and
             # the next poll shows what the device actually reports.
-            await coordinator.async_write(
+            wrote = await coordinator.async_write(
                 "device_mode",
                 lambda: self._async_write_mode(mode),
                 expect=option,
@@ -156,17 +200,24 @@ class MarstekModeSelect(MarstekSelect):
             self._sync_with_device()
             self.async_write_ha_state()
             raise
+        if wrote and mode == MODE_UPS and self._manual_restore_slots():
+            # The firmware disables every Manual row on the way into UPS; the
+            # table keeps the user's intent, so the next Manual switch knows
+            # to write those rows back.
+            await coordinator.manual_schedule.async_mark_disabled_by_ups()
 
 
 class MarstekPowerVersionSelect(MarstekSelect):
     """Charge/discharge power version selector.
 
     The control is a two-position choice: the documented 800 W baseline and the
-    model's highest tier (1500 W for Venus A, 2200 W for Venus D, 2500 W for
-    Venus E). Unknown models fall back to 800/2500 and let the device reject a
-    figure it does not support. ``Sys.GetInfo`` reports the active version as a
-    firmware code, which the client library maps to the watt figure for this
-    entity.
+    model's highest tier (1500 W for Venus A, 2500 W for Venus D and Venus E).
+    The Venus D top tier is the firmware-verified override in const.py: its
+    Set.Ver accepts and reports 2500 W even though the Open API documents
+    2200 W for the model. Unknown models fall back to 800/2500 and let the
+    device reject a figure it does not support. ``Sys.GetInfo`` reports the
+    active version as a firmware code, which the client library maps to the
+    watt figure for this entity.
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
@@ -227,13 +278,13 @@ class MarstekMaxChargePowerSelect(MarstekSelect):
     """Maximum battery charge power selector.
 
     The local API defines no option set for ``Set.MaxChargePower`` -- only the
-    watt figure -- so the control mirrors the power-version choice: the 800 W
-    baseline and the model's highest tier (1500 W for Venus A, 2200 W for Venus
-    D, 2500 W for Venus E). A device cannot take a figure above its own rating
-    and answers with status 426 instead of a ``set_result``, so the list never
-    offers one. ``Sys.GetInfo`` reports the active cap as ``max_charge_power``,
-    so the control shows a reading rather than a remembered write; a cap
-    outside the offered list (or one the firmware omits) reads as unknown.
+    watt figure -- so the control offers the 800 W baseline and the model's
+    highest charge cap (1500 W for Venus A, 2500 W for Venus D and Venus E).
+    A device cannot take a figure above its own rating and answers with status
+    426 instead of a ``set_result``, so the list never offers one. ``Sys.GetInfo``
+    reports the active cap as ``max_charge_power``, so the control shows a
+    reading rather than a remembered write; a cap outside the offered list (or
+    one the firmware omits) reads as unknown.
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:

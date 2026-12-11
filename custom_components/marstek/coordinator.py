@@ -17,6 +17,7 @@ from aiomarstek import (
     MarstekDeviceStatus,
     MarstekManualSlot,
     MarstekNoResponse,
+    MarstekSetError,
     MarstekUDPClient,
     normalize_ip_address,
 )
@@ -154,6 +155,10 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         # entry reload, and the other keeps it from being scheduled twice.
         self._capability_reload_due = False
         self._capability_reload_started = False
+        # One background rewrite of the Manual rows the firmware disabled when
+        # the device entered UPS; any later readback of the same wipe waits for
+        # this one instead of queueing another (see manual_schedule).
+        self._manual_repair_task: asyncio.Task[None] | None = None
         # A firmware swapped or rolled back from the Marstek app never presses
         # Restart; the watch notices the verdict a poll brings back and
         # re-confirms the version (see capability_watch).
@@ -760,7 +765,18 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
             self._schedule_capability_reload()
         # A Manual reply carries the schedule; keep the copy the panel reads
         # and persists it for the Auto periods and restarts that cannot.
-        await self.manual_schedule.async_remember(data)
+        await self.manual_schedule.async_remember(
+            data,
+            previous_mode=(
+                None if previous is None else getattr(previous, "device_mode", None)
+            ),
+        )
+        # A reply that shows the UPS wipe keeps the stored table; write the
+        # active rows back once, outside this poll (a write inside it would
+        # wait on the very refresh this cycle belongs to).
+        repair = self.manual_schedule.take_repair_request()
+        if repair is not None:
+            self._schedule_manual_repair(repair)
         # The reading that follows a write decides whether the controls can drop
         # the forced extras group: while the written control still reports the
         # value it had before the command, the device has not published the
@@ -771,6 +787,48 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
 
         self.write_pipeline.clear_readback()
         return data
+
+    def _schedule_manual_repair(self, slots: tuple[MarstekManualSlot, ...]) -> None:
+        """Rewrite the Manual rows the firmware disabled on its way into UPS.
+
+        Runs as a background task: the refresh that noticed the wipe is the
+        one this poll belongs to, so awaiting the write here would deadlock
+        the coordinator. One task at a time; a later readback of the same wipe
+        is ignored while it is still running.
+        """
+        if self._manual_repair_task is not None and not self._manual_repair_task.done():
+            return
+        self._manual_repair_task = self.hass.async_create_background_task(
+            self._async_repair_manual_slots(slots),
+            f"Marstek manual repair {self.device_ip}",
+        )
+
+    async def _async_repair_manual_slots(
+        self, slots: tuple[MarstekManualSlot, ...]
+    ) -> None:
+        """Write the enabled rows back once (the poll sees them restored)."""
+        table = self.manual_slots or slots
+        try:
+            await self.async_write(
+                "manual_slots",
+                lambda: self.udp_client.set_manual_schedule(
+                    self.device_ip, slots, port=self.device_port
+                ),
+                # The pending table is what the panel shows while the readback
+                # catches up; it must keep the rows the user switched off too.
+                expect=table,
+            )
+        except (MarstekSetError, RuntimeError, OSError) as err:
+            # A shut-down queue or an unreachable device: keep the flag so the
+            # next Manual switch (or restart) writes the rows again.
+            _LOGGER.warning(
+                "Could not restore the Manual schedule of %s: %s",
+                self.device_ip,
+                _failure_reason(err),
+            )
+            return
+        finally:
+            self._manual_repair_task = None
 
     async def async_write(
         self,
@@ -807,6 +865,9 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator[MarstekDeviceStatus]):
         poll the device after the entry unloaded.
         """
         await self.clock.async_stop()
+        if self._manual_repair_task is not None:
+            self._manual_repair_task.cancel()
+            self._manual_repair_task = None
         await self.write_pipeline.async_shutdown()
         await super().async_shutdown()
 

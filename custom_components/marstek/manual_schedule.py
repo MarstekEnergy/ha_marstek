@@ -5,6 +5,14 @@ without a copy the panel would show an empty table whenever the device is in
 Auto and after every Home Assistant restart. This module keeps that copy: the
 device reading first, the persisted cache when the device reports none, and the
 schedule a just-acknowledged write asked for while the readback catches up.
+
+The firmware disables every Manual slot when the device enters UPS. That is a
+side effect of the mode change, not a schedule the user wrote, so it is not
+folded into the table: the table stays the user's intent and a persisted flag
+records that the device still holds those rows disabled. Switching back to
+Manual then rewrites the enabled rows (see ``MarstekModeSelect``), and a Manual
+readback that arrives all-disabled right after another mode is treated as the
+same wipe instead of overwriting the table.
 """
 
 from __future__ import annotations
@@ -26,7 +34,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-# Bumped only when the persisted payload changes shape.
+# Bumped only when the persisted payload changes shape in a way an older
+# payload cannot be read as; an added optional key (disabled_by_ups) does not
+# need a bump, because a payload without it simply means "not disabled".
 MANUAL_SCHEDULE_STORE_VERSION = 1
 
 
@@ -126,6 +136,14 @@ class ManualSchedule:
         )
         self._cache: tuple[MarstekManualSlot, ...] | None = None
         self._updated: str | None = None
+        # Entering UPS disables every slot on the device. The table keeps the
+        # user's intent, so the fact is stored here until the next Manual
+        # switch writes the enabled rows back.
+        self._disabled_by_ups = False
+        # Rows a Manual readback reported disabled while the stored table says
+        # they are active; the coordinator rewrites them once (see
+        # ``take_repair_request``).
+        self._repair_slots: tuple[MarstekManualSlot, ...] | None = None
 
     async def async_load(self) -> None:
         """Restore the persisted schedule before the first poll."""
@@ -147,30 +165,117 @@ class ManualSchedule:
         self._cache = unique_slots(sorted(slots, key=lambda slot: slot.time_num))
         updated = stored.get("updated")
         self._updated = updated if isinstance(updated, str) else None
+        self._disabled_by_ups = bool(stored.get("disabled_by_ups", False))
         _LOGGER.debug(
             "Restored %d Manual slot(s) for %s",
             len(self._cache),
             self._get_device_ip(),
         )
 
-    async def async_remember(self, data: MarstekDeviceStatus) -> None:
+    async def async_remember(
+        self, data: MarstekDeviceStatus, *, previous_mode: str | None = None
+    ) -> None:
         """Cache and persist the schedule a poll just reported.
 
         Only called for a device that actually reported slots; a mode reply
         without manual_cfg leaves the previous schedule in place, which is what
         keeps it available while the device runs Auto.
+
+        A reply that arrives without the rows the table calls active right
+        after the device left Manual is the UPS wipe, not a table the user
+        wrote: it is absorbed while the stored schedule is kept, and the
+        enabled rows are handed to the coordinator so it can write them back
+        once (see ``take_repair_request``). While the device is already in
+        Manual and the flag is unset, the same reply is accepted -- the user
+        may have switched the rows off in the Marstek app.
         """
         reported = getattr(data, "manual_slots", None)
         if reported is None:
             return
         slots = unique_slots(reported)
-        if slots == self._cache:
+        if await self._async_absorb_ups_wipe(slots, previous_mode):
+            return
+        # The write-back landed once every row the table calls active is
+        # reported active again. Comparing slot numbers (not content) keeps a
+        # row the user edited in the same confirm from leaving the flag set,
+        # and a partial readback from clearing it too early.
+        restored = self._disabled_by_ups and not self._ignore_reported(slots)
+        if restored:
+            self._disabled_by_ups = False
+        if slots == self._cache and not restored:
             return
         self._cache = slots
-        self._updated = datetime.now(UTC).isoformat(timespec="seconds")
+        if not restored:
+            self._updated = datetime.now(UTC).isoformat(timespec="seconds")
+        await self._async_save(slots)
+
+    def _known_slots(self) -> tuple[MarstekManualSlot, ...]:
+        """The table the panel edits: the pending write, else the stored copy."""
+        known = self._get_pending() or self._cache
+        return unique_slots(known or ())
+
+    def _ignore_reported(self, slots: tuple[MarstekManualSlot, ...]) -> bool:
+        """Whether a reply still shows the UPS wipe rather than the table.
+
+        With the flag set the device is known to hold some rows disabled until
+        they are written back; a reply that still misses any of them must not
+        replace the table the panel edits, nor clear the flag.
+        """
+        if not self._disabled_by_ups:
+            return False
+        wanted = {slot.time_num for slot in self._known_slots() if slot.enable}
+        if not wanted:
+            return False
+        active = {slot.time_num for slot in slots if slot.enable}
+        return not wanted <= active
+
+    async def _async_absorb_ups_wipe(
+        self,
+        slots: tuple[MarstekManualSlot, ...],
+        previous_mode: str | None,
+    ) -> bool:
+        """Keep the stored table when a Manual readback shows the UPS wipe.
+
+        Returns True when the reply was absorbed, i.e. it must not reach the
+        cache, the attributes or the persisted copy.
+        """
+        known = self._known_slots()
+        enabled = tuple(slot for slot in known if slot.enable)
+        if not enabled:
+            return False
+        active = {slot.time_num for slot in slots if slot.enable}
+        if all(slot.time_num in active for slot in enabled):
+            return False
+        if previous_mode == "manual" and not self._disabled_by_ups:
+            # Still in Manual: rows the table does not call active are the
+            # user's own edit (the app can switch rows off).
+            return False
+        if previous_mode != "manual":
+            # The first reply after leaving Manual: remember the wipe and hand
+            # the active rows to the coordinator, which writes them back once.
+            self._repair_slots = enabled
+            self._disabled_by_ups = True
+            await self._async_save(known)
+        # While the flag is set, a later reply that still misses active rows is
+        # the same wipe (the write-back has not landed yet); it must not reach
+        # the cache, and it must not ask for a repair on every poll.
+        return True
+
+    async def _async_save(
+        self, slots: tuple[MarstekManualSlot, ...] | None = None
+    ) -> None:
+        """Persist the table and the UPS-disable flag as one payload.
+
+        ``slots`` is passed by :meth:`async_remember`, whose reply is not yet
+        the coordinator's ``data``; the other callers persist the table the
+        panel currently reads.
+        """
+        if slots is None:
+            slots = unique_slots(self.slots or ())
         payload = {
             "slots": [manual_slot_payload(slot) for slot in slots],
             "updated": self._updated,
+            "disabled_by_ups": self._disabled_by_ups,
         }
         try:
             await self._store.async_save(payload)
@@ -180,6 +285,24 @@ class ManualSchedule:
                 self._get_device_ip(),
                 err,
             )
+
+    async def async_mark_disabled_by_ups(self) -> None:
+        """Remember that entering UPS disabled the rows the table calls active."""
+        if self._disabled_by_ups:
+            return
+        self._disabled_by_ups = True
+        await self._async_save()
+
+    def take_repair_request(self) -> tuple[MarstekManualSlot, ...] | None:
+        """Return the rows to write back once, or None when there is none."""
+        slots = self._repair_slots
+        self._repair_slots = None
+        return slots
+
+    @property
+    def disabled_by_ups(self) -> bool:
+        """Whether the device may still hold the Manual rows disabled (UPS)."""
+        return self._disabled_by_ups
 
     @property
     def slots(self) -> tuple[MarstekManualSlot, ...] | None:
@@ -197,7 +320,9 @@ class ManualSchedule:
         if data is not None:
             reported = getattr(data, "manual_slots", None)
             if reported is not None:
-                return unique_slots(reported)
+                slots = unique_slots(reported)
+                if not self._ignore_reported(slots):
+                    return slots
         if self._cache is None:
             return None
         return unique_slots(self._cache)
@@ -210,12 +335,14 @@ class ManualSchedule:
         if self.slots is None:
             return None
         data = self._get_data()
-        if (
-            data is not None
-            and getattr(data, "manual_slots", None) is not None
-            and getattr(data, "device_mode", None) == "manual"
-        ):
-            return "device"
+        if data is not None:
+            reported = getattr(data, "manual_slots", None)
+            if (
+                reported is not None
+                and not self._ignore_reported(unique_slots(reported))
+                and getattr(data, "device_mode", None) == "manual"
+            ):
+                return "device"
         return "cache"
 
     def attributes(self) -> dict[str, Any] | None:
@@ -233,6 +360,8 @@ class ManualSchedule:
             "manual_slots": [manual_slot_payload(slot) for slot in slots],
             "manual_slots_source": self.source,
         }
+        if self._disabled_by_ups:
+            attributes["manual_slots_disabled_by_ups"] = True
         if self._updated is not None:
             attributes["manual_slots_updated"] = self._updated
         return attributes

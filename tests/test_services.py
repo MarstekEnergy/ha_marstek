@@ -1022,6 +1022,27 @@ async def test_power_version_precheck_blocks_every_target(
     await coordinator.async_shutdown()
 
 
+async def test_power_version_precheck_allows_the_venus_d_override(
+    hass: HomeAssistant, udp_client: MagicMock
+) -> None:
+    """The firmware-verified 2500 W tier passes the per-model check on a VD."""
+    entry, coordinator = await _loaded_entry(hass, udp_client)
+    coordinator.device_info = MagicMock(device_type="Venus D")
+    entity_id = _register_entity(hass, entry)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "set_power_version",
+        {"entity_id": entity_id, "power_version": 2500},
+        blocking=True,
+    )
+
+    udp_client.set_power_version.assert_awaited_once_with(
+        DEVICE_IP, 2500, port=DEVICE_PORT
+    )
+    await coordinator.async_shutdown()
+
+
 async def test_set_dod_service_reaches_the_device(
     hass: HomeAssistant, udp_client: MagicMock
 ) -> None:

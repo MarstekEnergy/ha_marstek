@@ -272,6 +272,10 @@ def build_manual_slots(data: dict[str, Any]) -> tuple[MarstekManualSlot, ...]:
     ES.SetMode, and the caller's row order is the table's, not the slot order
     (a row added into a gap gets the lowest free number but stays at the
     bottom), so sorting here keeps the tim_0 … tim_9 sequence deterministic.
+    At least one non-spare slot must be enabled: the firmware disables the
+    whole table when the device enters UPS and the integration restores the
+    enabled rows on the next Manual switch, so an all-disabled table would
+    leave nothing to restore.
     """
     try:
         validated = SET_MANUAL_SCHEDULE_SCHEMA({ATTR_SLOTS: data[ATTR_SLOTS]})
@@ -318,4 +322,9 @@ def build_manual_slots(data: dict[str, Any]) -> tuple[MarstekManualSlot, ...]:
             f"a manual schedule holds at most {MANUAL_MAX_RULES} series; "
             f"slot {MANUAL_SLOT_MAX} is the spare and is not counted"
         )
+    if not any(slot.enable for slot in counted):
+        # The firmware disables every row when the device enters UPS; the
+        # integration writes the active rows back on the next Manual switch,
+        # so a table with no active series could never be restored.
+        raise vol.Invalid("a manual schedule needs at least one enabled series")
     return tuple(sorted(slots, key=lambda slot: slot.time_num))

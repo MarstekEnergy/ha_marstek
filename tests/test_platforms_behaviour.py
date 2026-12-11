@@ -230,9 +230,11 @@ async def test_mode_select_options_come_from_the_constant(coordinator) -> None:
 async def test_power_version_options_are_baseline_and_top_tier(coordinator) -> None:
     """Each model offers only 800 W and its own highest tier."""
     # Select options are strings in Home Assistant.
+    # Venus D is the exception: its firmware takes 2500 W even though the
+    # Open API documents a 2200 W top tier for the model.
     for device_type, expected in (
         ("Venus A", ["800", "1500"]),
-        ("Venus D", ["800", "2200"]),
+        ("Venus D", ["800", "2500"]),
         ("Venus E", ["800", "2500"]),
         ("Unknown Model", ["800", "2500"]),
     ):
@@ -241,15 +243,30 @@ async def test_power_version_options_are_baseline_and_top_tier(coordinator) -> N
 
 
 async def test_max_charge_power_options_are_baseline_and_top_tier(coordinator) -> None:
-    """The charge cap uses the same two-position list as the power version."""
+    """The charge cap offers the baseline and the model's top charge cap."""
+    # Venus D is the exception: its firmware takes a 2500 W charge cap even
+    # though its Set.Ver top tier stays 2200 W.
     for device_type, expected in (
         ("Venus A", ["800", "1500"]),
-        ("Venus D", ["800", "2200"]),
+        ("Venus D", ["800", "2500"]),
         ("Venus E", ["800", "2500"]),
         ("Unknown Model", ["800", "2500"]),
     ):
         coordinator.device_info = _device_info(device_type)
         assert MarstekMaxChargePowerSelect(coordinator).options == expected
+
+
+async def test_venus_d_offers_2500_for_both_power_controls(coordinator) -> None:
+    """A Venus D on EMS 1511 takes the 2500 W charge cap and Set.Ver tier."""
+    coordinator.device_info = _device_info("Venus D")
+    coordinator.data = SimpleNamespace(max_charge_power=2500, power_version=2500)
+
+    for entity in (
+        MarstekMaxChargePowerSelect(coordinator),
+        MarstekPowerVersionSelect(coordinator),
+    ):
+        assert entity.options == ["800", "2500"]
+        assert entity.current_option == "2500"
 
 
 async def test_controls_report_unknown_before_the_device_answers(
