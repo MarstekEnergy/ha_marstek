@@ -100,6 +100,10 @@ The integration runs one Telegram bot for all Marstek devices. Polling only star
 - Low battery alerts use one threshold (20 % by default) and a repeat interval (15 minutes by default; `0` disables repeats). The *Only when discharging* rule is on by default and can be turned off. Thresholds re-arm 2 % above the level, so a battery hovering at the threshold does not spam.
 - `/energy` charts today, `/energy 11-30` or a full date (`2025-11-30`) charts that single day (not a multi-day range), `/id` prints the chat id, and `/help` lists the commands. A test message can also be sent from the panel, to the chats bound to the selected device.
 
+![](https://raw.githubusercontent.com/MarstekEnergy/ha_marstek/feature/sidebar-panel-wip/docs/images/telegram.png)
+
+*Low battery alert, `/energy` chart and the daily energy summary of the same device.*
+
 The bot needs outbound HTTPS access to `api.telegram.org`; all other device communication stays local. Settings live in `.storage/marstek.telegram`, not in the config entry.
 
 ### Device clock
@@ -151,7 +155,7 @@ On the device page (**Settings -> Devices & Services -> *your Marstek device* ->
 
 - AI and Passive mode are configured in the Marstek app and are read-only here. Manual mode can be selected, but its schedule is edited through the service or the panel.
 - Venus G, Venus C, Venus E mini and other devices are not supported yet; support for them is planned.
-- The Maximum charge power and Maximum Grid power selects offer only the 800 W baseline and the model's highest tier. The service accepts the full documented list (800, 1200, 1500, 2200, 2500 W) where the model supports it. Manual schedule slots are capped by these two settings as well: charge slots cannot exceed Maximum charge power, discharge slots cannot exceed Maximum Grid power, and both the panel and `marstek.set_manual_schedule` reject a slot above the cap.
+- The Maximum charge power and Maximum Grid power selects offer only the 800 W baseline and the model's highest tier. Venus D is the exception: its firmware takes and reports 2500 W for both settings even though the Open API documents a 2200 W top tier for the model. The service accepts the full documented list (800, 1200, 1500, 2200, 2500 W) where the model supports it. Manual schedule slots are capped by these two settings as well: charge slots cannot exceed Maximum charge power, discharge slots cannot exceed Maximum Grid power, and both the panel and `marstek.set_manual_schedule` reject a slot above the cap.
 - Without `Sys.GetInfo`, the panel marks the DOD, maximum charge power and maximum Grid power rows as *Not supported by this firmware*; without `Err.Get`, fault sensors and fault cards are unavailable; without `Time.Get`/`Time.Set`, the clock row is disabled.
 - The panel needs the Recorder integration. The month chart additionally needs long-term statistics, and the raw-history ranges are limited by your Recorder retention.
 - The Telegram bot needs outbound HTTPS to `api.telegram.org`. A proxy can be configured in the panel.
