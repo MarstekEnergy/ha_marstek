@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/MarstekEnergy/ha_marstek/issues",
   "quality_scale": "bronze",
   "requirements": ["aiomarstek==0.3.2", "icmplib==3.0.4"],
-  "version": "0.4.6"
+  "version": "1.0.0"
 }
