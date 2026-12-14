@@ -1,0 +1,191 @@
+/*
+ * Page skeleton.
+ *
+ * The page is a 1440-wide canvas: a 64px status bar across the top, then
+ * a 404px left column (device identity + configuration) beside a 976px right
+ * column (chart, summary cards, fault list, signal history) with a 19px gutter
+ * and 20px page insets. The columns keep those proportions on wider viewports
+ * and the right column takes the remaining width on narrower ones. Mobile
+ * breakpoints are intentionally not part of this rewrite.
+ */
+
+.mk-app {
+  min-height: 100%;
+  padding: 0;
+}
+
+/* --- status bar ---------------------------------------------------------- */
+
+.mk-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 64px;
+  padding: 0 20px;
+  background: var(--mk-fill-12);
+  border-bottom: 1px solid #c6c6c8;
+}
+
+.mk-logo {
+  /* 16px in the file, then +20% and +50% on request: 16 x 1.2 x 1.5 = 28.8px.
+     `width: auto` keeps the 150:16 ratio, so the wordmark renders at 270x28.8. */
+  height: 28.8px;
+  width: auto;
+  object-fit: contain;
+}
+
+.mk-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* --- two-column page ----------------------------------------------------- */
+
+.mk-grid {
+  display: grid;
+  grid-template-columns: 404px minmax(0, 1fr);
+  gap: 19px;
+  align-items: start;
+  width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 16px 20px 40px;
+}
+
+.mk-col-left {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  /* The whole left column is a single 404px white card in the file; the
+     identity block and the three configuration sections are nested inside it,
+     on white rather than on the page grey. */
+  padding: 30px 23px 24px;
+  background: var(--mk-surface);
+  border-radius: var(--mk-radius-card);
+}
+
+.mk-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+/* --- left column: identity card ------------------------------------------ */
+
+.mk-device-card {
+  /* 34px from the SOC bar to the first section (515 -> 557 in the file), so the
+     spacing is owned by the identity block instead of the column gap. */
+  margin-bottom: 34px;
+}
+
+/* Connection / status pills above the product image: state on the left, the
+   battery direction pill pinned to the right edge. */
+.mk-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.mk-status-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mk-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mk-hero-img {
+  width: 250px;
+  height: 250px;
+  object-fit: contain;
+  margin-top: 44px;
+}
+
+.mk-hero-name {
+  /* Stretch to the card's inner width so the name starts at the same left
+     edge as the status pills, even though the artwork above stays centred. */
+  align-self: stretch;
+  margin-top: 34px;
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--mk-text-strong);
+  text-align: left;
+  /* Device names are one line: never wrap, trim with an ellipsis instead. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mk-soc {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 15px;
+}
+
+/* --- right column: toolbar ---------------------------------------------- */
+
+.mk-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  min-height: 32px;
+}
+
+/* --- card padding -------------------------------------------------------- */
+
+.mk-pad {
+  padding: 24px;
+}
+
+.mk-card,
+.mk-chart-card {
+  background: var(--mk-surface);
+  border-radius: var(--mk-radius-card);
+}
+
+.mk-card {
+  border: 1px solid var(--mk-hairline);
+}
+
+/* The chart card is borderless in the file: the white block alone separates it
+   from the #f2f3f5 page. */
+.mk-chart-card {
+  padding: 24px;
+}
+
+/* --- summary row / stacked cards ---------------------------------------- */
+
+.mk-cards-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.mk-section-gap {
+  margin-top: 20px;
+}
+
+/* Shared empty / loading placeholder. */
+.mk-ph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 8px;
+  color: var(--mk-faint);
+  font-size: 13px;
+  text-align: center;
+}

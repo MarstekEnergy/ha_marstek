@@ -24,6 +24,8 @@ ignore = ["E501"]
 # Tests use assert and pseudo-random data on purpose; both rules target
 # production code, where an assert disappears under `python -O`.
 "tests/*" = ["S101", "S311"]
+# Chinese user-facing messages use full-width punctuation on purpose.
+"custom_components/marstek/telegram/*" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.14"
@@ -34,9 +36,10 @@ warn_unreachable = true
 [tool.codespell]
 # ``hass`` is the Home Assistant abbreviation, not a typo for ``hash``.
 # docs/ holds the vendor's API document verbatim: its own typos are the
-# upstream text and must not be rewritten.
+# upstream text and must not be rewritten. The vendored minified bundles are
+# third-party code, not prose, and their identifiers trip every second line.
 ignore-words-list = "hass"
-skip = "docs/*"
+skip = "docs/*,custom_components/marstek/frontend/*.min.js"
 
 [tool.coverage.report]
 fail_under = 85

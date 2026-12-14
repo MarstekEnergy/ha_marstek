@@ -25,6 +25,19 @@ jobs:
       - name: Spell check
         run: codespell custom_components tests README.md
 
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.1.7
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Node's built-in test runner (node:test) and ES modules; no npm
+          # dependencies are installed, so there is nothing to cache.
+          node-version: "24"
+      - name: Run frontend unit tests
+        run: npm run test:js
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -47,7 +60,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install aiomarstek==0.2.5 voluptuous pyyaml pytest pytest-asyncio pytest-homeassistant-custom-component==0.13.372 mypy pytest-cov
+          python -m pip install aiomarstek==0.3.2 voluptuous pyyaml pytest pytest-asyncio pytest-homeassistant-custom-component==0.13.372 mypy pytest-cov
       - name: Run tests
         run: python -m pytest --cov=custom_components/marstek --cov-report=term-missing
       - name: Type check

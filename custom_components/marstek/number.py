@@ -1,6 +1,6 @@
 """Number platform for Marstek devices."""
 
-from typing import Any, override
+from typing import override
 
 from aiomarstek import MarstekSetError
 from homeassistant.components.number import (
@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOD_MAX, DOD_MIN
 from .coordinator import MarstekConfigEntry, MarstekDataUpdateCoordinator
-from .entity import MarstekAssumedStateEntity, MarstekEntity
+from .entity import MarstekEntity
 
 
 async def async_setup_entry(
@@ -34,12 +34,14 @@ class MarstekNumber(MarstekEntity, NumberEntity):
     entity_description: NumberEntityDescription
 
 
-class MarstekDODNumber(MarstekNumber, MarstekAssumedStateEntity):
+class MarstekDODNumber(MarstekNumber):
     """Discharge depth (DOD) configuration entity.
 
-    The local API does not report the current DOD, so this control cannot read
-    its value back; the assumed-state base class shows what Home Assistant
-    wrote.
+    ``Sys.GetInfo`` reports the depth the device holds, so the slider shows a
+    reading rather than a remembered write; a value set in the Marstek app
+    moves it too. The poll runs the sys-info group on its own interval, and a
+    write forces the next poll to include it (see the coordinator), so the
+    slider catches up right after a change.
     """
 
     def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
@@ -60,22 +62,24 @@ class MarstekDODNumber(MarstekNumber, MarstekAssumedStateEntity):
         # number platform stops falling back to the description for it.
         self._attr_native_unit_of_measurement = PERCENTAGE
 
+    @property
     @override
-    def _apply_assumed_value(self, value: Any) -> None:
-        """Show a depth."""
-        self._attr_native_value = value
+    def native_value(self) -> float | None:
+        """Return the depth the device reports, or the one it just acknowledged.
 
-    @override
-    def _async_restore_assumed_state(self, value: str) -> float | None:
-        """Adopt a restored depth, dropping values outside the DOD range."""
-        try:
-            depth = float(value)
-        except ValueError:
-            return None
-        if not DOD_MIN <= depth <= DOD_MAX:
-            return None
-        self._attr_native_value = depth
-        return depth
+        The acknowledged depth leads the reading until the readback agrees; see
+        ``MarstekDataUpdateCoordinator.display_value``.
+        """
+        coordinator = self.coordinator
+        value = coordinator.data.get_value(self.entity_description.key)
+        # ``display_value`` also answers while the device has not reported the
+        # depth yet, so an acknowledged write moves the slider even before the
+        # first readback: pass the missing reading through as ``None``.
+        reported = None if value is None else float(value)
+        shown = coordinator.display_value(self.entity_description.key, reported)
+        # The depth is a whole percentage, so hand HA an int and the state reads
+        # "70" rather than "70.0" in the card and in automations.
+        return None if shown is None else round(shown)
 
     @override
     async def async_set_native_value(self, value: float) -> None:
@@ -83,14 +87,12 @@ class MarstekDODNumber(MarstekNumber, MarstekAssumedStateEntity):
         depth = int(value)
         coordinator = self.coordinator
         try:
-            await self.async_assume_value(
-                depth,
-                lambda: coordinator.async_write(
-                    "dod",
-                    lambda: coordinator.udp_client.set_dod(
-                        coordinator.device_ip, depth, port=coordinator.device_port
-                    ),
+            await coordinator.async_write(
+                "dod",
+                lambda: coordinator.udp_client.set_dod(
+                    coordinator.device_ip, depth, port=coordinator.device_port
                 ),
+                expect=float(depth),
             )
         except MarstekSetError as err:
             raise HomeAssistantError(

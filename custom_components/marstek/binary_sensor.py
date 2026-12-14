@@ -1,7 +1,7 @@
 """Binary sensor platform for Marstek devices."""
 
 import logging
-from typing import override
+from typing import Any, override
 
 from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
@@ -30,6 +30,7 @@ async def async_setup_entry(
             MarstekChargePermissionBinarySensor(coordinator),
             MarstekDischargePermissionBinarySensor(coordinator),
             MarstekConnectedBinarySensor(coordinator),
+            MarstekCtStateBinarySensor(coordinator),
         ]
     )
 
@@ -79,6 +80,36 @@ class MarstekDischargePermissionBinarySensor(MarstekPermissionBinarySensor):
         )
 
 
+class MarstekCtStateBinarySensor(MarstekEntity, BinarySensorEntity):
+    """Whether the CT clamp is wired to the device.
+
+    ``EM.GetStatus.ct_state`` is reported by the device itself, so this answers
+    "is a CT attached?" independently of whether readings happen to be
+    non-zero -- the panel shows it next to the CT power rows.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: MarstekDataUpdateCoordinator) -> None:
+        """Initialize the CT state binary sensor."""
+        super().__init__(
+            coordinator,
+            BinarySensorEntityDescription(
+                key="ct_state",
+                translation_key="ct_state",
+                name="CT connected",
+            ),
+        )
+
+    @property
+    @override
+    def is_on(self) -> bool | None:
+        """Return True while the device reports an attached CT clamp."""
+        value = self.coordinator.data.get_value("ct_state")
+        return None if value is None else bool(value)
+
+
 class MarstekConnectedBinarySensor(MarstekEntity, BinarySensorEntity):
     """Device connectivity derived from coordinator update success.
 
@@ -117,3 +148,30 @@ class MarstekConnectedBinarySensor(MarstekEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return True while the coordinator's last update succeeded."""
         return self.coordinator.last_update_success
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Expose firmware capabilities and the last outage diagnosis.
+
+        The panel reads ``unsupported_methods`` to explain an absent feature
+        (fault list, clock) instead of guessing from missing entities. That
+        matters for entities an older install already registered: they stay in
+        the registry, so their absence alone cannot tell a panel whether the
+        firmware supports the feature.
+
+        While the device is unavailable, ``connection_layer`` and
+        ``connection_summary`` carry the coordinator's verdict, so the panel
+        can say why it is offline instead of showing the same word for a
+        device that is off, a host path fault and a reply-id mismatch.
+        """
+        attributes: dict[str, Any] = {
+            "unsupported_methods": sorted(self.coordinator.unsupported_methods),
+            "silent_polls": self.coordinator.silent_polls,
+        }
+        health = self.coordinator.connection_health
+        if health is not None:
+            attributes["connection_layer"] = health.get("layer")
+            attributes["connection_summary"] = health.get("summary")
+            attributes["connection_checked_at"] = health.get("checked_at")
+        return attributes

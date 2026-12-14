@@ -150,9 +150,9 @@ class DebouncedWriteQueue:
         """Send queued writes one per debounce window, oldest first.
 
         The leading sleep lets rapid same-control repeats fold into a single
-        pending entry before it is sent; the same sleep between writes keeps
-        distinct commands apart so they do not pile up behind the device's
-        request quiet gap.
+        pending entry before it is sent. It is *not* what keeps commands clear
+        of the device's request quiet gap: the coordinator enforces that around
+        each exchange, because only it knows when the device last answered.
         """
         try:
             while True:

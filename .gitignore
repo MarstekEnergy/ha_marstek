@@ -45,6 +45,11 @@ Thumbs.db
 .agents/
 .aws/
 .codex/
+# 本地部署脚本（含 Samba 密码 / HA token，不进仓库）
+.scripts/
+scripts/
 
 # Local scratch notes and reference material (never committed)
 ignore/
+
+

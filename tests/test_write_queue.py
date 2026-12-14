@@ -131,7 +131,7 @@ async def test_coalesce_moves_entry_to_back() -> None:
 
 
 async def test_mode_writes_share_key_so_latest_wins() -> None:
-    """Select UPS, then UPS on, then select Auto: only Auto reaches the device.
+    """Select UPS, then the service toggles it off, then select Auto.
 
     The mode select and the ``set_mode`` service both set the device operating
     mode and share the "device_mode" coalesce key, so the latest mode request
@@ -143,15 +143,15 @@ async def test_mode_writes_share_key_so_latest_wins() -> None:
     async def mode_ups() -> None:
         sent.append("mode:ups")
 
-    async def ups_on() -> None:
-        sent.append("ups:on")
+    async def ups_off() -> None:
+        sent.append("ups:off")
 
     async def mode_auto() -> None:
         sent.append("mode:auto")
 
     await asyncio.gather(
         queue.async_write("device_mode", mode_ups),
-        queue.async_write("device_mode", ups_on),
+        queue.async_write("device_mode", ups_off),
         queue.async_write("device_mode", mode_auto),
     )
 

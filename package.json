@@ -1,0 +1,8 @@
+{
+  "name": "marstek-ha",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:js": "node --test \"tests/frontend/**/*.test.js\""
+  }
+}

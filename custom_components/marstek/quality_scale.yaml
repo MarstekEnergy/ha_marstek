@@ -47,8 +47,12 @@ rules:
       wrong-domain entity).
   config-entry-unloading: done
   docs-configuration-parameters:
-    status: exempt
-    comment: This integration has no options flow.
+    status: done
+    comment: |
+      The panel's Clock Sync sheet exposes the device clock mode
+      (off / on startup / daily), backed by the set_time_sync_mode service;
+      README's "Device clock" section documents the three choices, the 60 s
+      threshold and the time-zone caveat.
   docs-installation-parameters: todo
   entity-unavailable: done
   integration-owner: done
@@ -86,8 +90,14 @@ rules:
   icon-translations: todo
   reconfiguration-flow: todo
   repair-issues:
-    status: exempt
-    comment: This integration doesn't have any cases where raising an issue is needed.
+    status: done
+    comment: |
+      The coordinator raises persistent Repairs issues instead of persistent
+      notifications: "connection_lost" carries the diagnosed failing layer,
+      the ICMP result and the reply counters, and "rebind_exhausted" asks for
+      the power cycle that clears a stuck UDP session. Both are per config
+      entry, survive restarts and are deleted automatically on recovery (or on
+      unload).
   stale-devices:
     status: exempt
     comment: This integration has a fixed single device.
