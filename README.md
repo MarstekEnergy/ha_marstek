@@ -2,7 +2,7 @@
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 
-A local [Home Assistant](https://www.home-assistant.io) integration for [Marstek Energy](https://de.marstekenergy.com) Venus batteries. It exposes readings and controls as entities, adds a sidebar panel with charts and a Manual schedule editor, and talks to the device over the [Marstek Device Local API](<docs/Marstek Device Local API_EN (Rev3.1.2).pdf>) (UDP, JSON) — no cloud account needed. The optional Telegram bot is the only outbound connection.
+A local [Home Assistant](https://www.home-assistant.io) integration for [Marstek Energy](https://de.marstekenergy.com) Venus batteries. It exposes readings and controls as entities, adds a sidebar panel with charts and a Manual schedule editor, and talks to the device over the [Marstek Device Local API](<docs/Marstek Device Local API（Rev 4.0）.md>) (UDP, JSON) — no cloud account needed. The optional Telegram bot is the only outbound connection.
 
 ## Supported devices
 
@@ -15,6 +15,8 @@ Setup rejects any other device type with *This Marstek device type is not curren
 ![](https://raw.githubusercontent.com/MarstekEnergy/ha_marstek/feature/sidebar-panel-wip/docs/images/panel.png)
 
 ## Firmware differences
+
+**Firmware version 152 or later is required for every feature.**
 
 Older firmware answers some documented methods with *method not found* (`Err.Get` on some Venus A builds, for example). The integration takes that answer as final only: entities that depend on the missing method are not created (fault sensors, clock offset, sync button), and panel rows that need `Sys.GetInfo` show *Not supported by this firmware* instead of a sheet. A timeout, a malformed reply or a missing field is never treated as "unsupported", so a weak Wi-Fi link cannot silently hide a control.
 
@@ -124,7 +126,7 @@ If the firmware does not implement `Time.Get`, the row stays in *Device Settings
 
 ### Services
 
-The services and their parameters are documented in the bundled [Marstek Device Local API](<docs/Marstek Device Local API_EN (Rev3.1.2).pdf>) document.
+The services and their parameters are documented in the bundled [Marstek Device Local API](<docs/Marstek Device Local API（Rev 4.0）.md>) document.
 
 ## Security considerations
 
