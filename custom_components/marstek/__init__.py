@@ -176,6 +176,101 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+async def async_setup_entry(hass: HomeAssistant, entry: MarstekConfigEntry) -> bool:
+    """Set up Marstek from a config entry."""
+    # Entries created before the address was canonicalized can still hold a
+    # zero-padded literal (192.168.03.60). Sending to that string fails on
+    # musl and the reply source check compares strings, so the entry would
+    # never connect until it was removed and re-added.
+    stored_host = entry.data[CONF_HOST]
+    normalized_host = normalize_ip_address(stored_host)
+    if normalized_host != stored_host:
+        _LOGGER.warning(
+            "Normalizing the stored address of %s from %s to %s",
+            entry.title,
+            stored_host,
+            normalized_host,
+        )
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_HOST: normalized_host}
+        )
+
+    udp_manager: MarstekUDPClientManager | None = hass.data.get(MARSTEK_UDP_MANAGER)
+    coordinator = MarstekDataUpdateCoordinator(
+        hass,
+        entry,
+        hass.data[MARSTEK_UDP_CLIENT],
+        udp_manager,
+    )
+    entry.runtime_data = coordinator
+    # Follow the shared client when a rebind replaces it, so this device keeps
+    # polling instead of sending into a closed socket.
+    if udp_manager is not None:
+        entry.async_on_unload(udp_manager.async_add_listener(coordinator.adopt_client))
+    # The clock sync option is written by the panel's service and applied in
+    # place by the listener; it never needs a reload of the running entry.
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    await coordinator.async_config_entry_first_refresh()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Pick up front-end edits on a reload: this only does work when the bundle
+    # hash moved, in which case the panel gets a new URL and the browser refetches
+    # every module. A no-op during normal startup (async_setup already ran).
+    await _async_setup_panel(hass, only_if_changed=True)
+
+    try:
+        await async_track_entry(hass, entry)
+    except Exception:
+        _LOGGER.exception(
+            "Could not start Telegram alerts for entry %s", entry.entry_id
+        )
+
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: MarstekConfigEntry) -> bool:
+    """Unload a config entry.
+
+    Platforms are unloaded *before* the coordinator is shut down: a failed
+    platform unload leaves the entities (and the entry) loaded, so the
+    coordinator must keep polling and stay fully usable. Shutting down first
+    would cancel the scheduled and debounced refresh, and no public API can
+    restart them -- the entities would then stay loaded but frozen.
+    """
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    # The Repairs issues this entry may have raised must not outlive it: the
+    # registry keeps persistent issues across restarts, and nothing would clear
+    # them once the coordinator is gone.
+    entry.runtime_data.async_clear_issues()
+    await entry.runtime_data.async_shutdown()
+
+    try:
+        await async_untrack_entry(hass, entry)
+    except Exception:
+        _LOGGER.exception("Could not stop Telegram alerts for entry %s", entry.entry_id)
+    return True
+
+
+async def _async_options_updated(
+    hass: HomeAssistant, entry: MarstekConfigEntry
+) -> None:
+    """Apply an options change without reloading the entry.
+
+    The clock sync option only steers the coordinator's timers, and the
+    coordinator can rebuild those in place, so a change (now written by the
+    panel's service) must not tear down the entities for a reload. An entry
+    without runtime data -- e.g. during setup -- still reloads.
+    """
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None:
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
+    await coordinator.async_set_time_sync_mode(
+        str(entry.options.get(CONF_TIME_SYNC, TIME_SYNC_OFF))
+    )
+
+
 def _frontend_stamp(static_dir: Path) -> str:
     """Return a short content hash for the whole browser bundle.
 
@@ -487,6 +582,18 @@ def _async_setup_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(DOMAIN, "set_mode", set_mode, SET_MODE_SERVICE_SCHEMA)
     hass.services.async_register(DOMAIN, "set_dod", set_dod, SET_DOD_SERVICE_SCHEMA)
+    hass.services.async_register(
+        DOMAIN,
+        "set_manual_schedule",
+        set_manual_schedule,
+        SET_MANUAL_SCHEDULE_SERVICE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "set_power_version",
+        set_power_version,
+        SET_POWER_VERSION_SERVICE_SCHEMA,
+    )
     # ``reconnect`` replaces the socket shared by every device and
     # ``set_time_sync_mode`` rewrites a config entry option, so both are
     # configuration changes rather than entity control and stay admin-only.
@@ -508,18 +615,6 @@ def _async_setup_services(hass: HomeAssistant) -> None:
         "reconnect",
         reconnect,
         cv.make_entity_service_schema({}),
-    )
-    hass.services.async_register(
-        DOMAIN,
-        "set_manual_schedule",
-        set_manual_schedule,
-        SET_MANUAL_SCHEDULE_SERVICE_SCHEMA,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        "set_power_version",
-        set_power_version,
-        SET_POWER_VERSION_SERVICE_SCHEMA,
     )
 
 
@@ -764,98 +859,3 @@ def _skip_target(strict: bool, reason: str) -> None:
     if strict:
         raise ServiceValidationError(f"Cannot use this target: {reason}")
     _LOGGER.debug("Skipping service target: %s", reason)
-
-
-async def _async_options_updated(
-    hass: HomeAssistant, entry: MarstekConfigEntry
-) -> None:
-    """Apply an options change without reloading the entry.
-
-    The clock sync option only steers the coordinator's timers, and the
-    coordinator can rebuild those in place, so a change (now written by the
-    panel's service) must not tear down the entities for a reload. An entry
-    without runtime data -- e.g. during setup -- still reloads.
-    """
-    coordinator = getattr(entry, "runtime_data", None)
-    if coordinator is None:
-        await hass.config_entries.async_reload(entry.entry_id)
-        return
-    await coordinator.async_set_time_sync_mode(
-        str(entry.options.get(CONF_TIME_SYNC, TIME_SYNC_OFF))
-    )
-
-
-async def async_setup_entry(hass: HomeAssistant, entry: MarstekConfigEntry) -> bool:
-    """Set up Marstek from a config entry."""
-    # Entries created before the address was canonicalized can still hold a
-    # zero-padded literal (192.168.03.60). Sending to that string fails on
-    # musl and the reply source check compares strings, so the entry would
-    # never connect until it was removed and re-added.
-    stored_host = entry.data[CONF_HOST]
-    normalized_host = normalize_ip_address(stored_host)
-    if normalized_host != stored_host:
-        _LOGGER.warning(
-            "Normalizing the stored address of %s from %s to %s",
-            entry.title,
-            stored_host,
-            normalized_host,
-        )
-        hass.config_entries.async_update_entry(
-            entry, data={**entry.data, CONF_HOST: normalized_host}
-        )
-
-    udp_manager: MarstekUDPClientManager | None = hass.data.get(MARSTEK_UDP_MANAGER)
-    coordinator = MarstekDataUpdateCoordinator(
-        hass,
-        entry,
-        hass.data[MARSTEK_UDP_CLIENT],
-        udp_manager,
-    )
-    entry.runtime_data = coordinator
-    # Follow the shared client when a rebind replaces it, so this device keeps
-    # polling instead of sending into a closed socket.
-    if udp_manager is not None:
-        entry.async_on_unload(udp_manager.async_add_listener(coordinator.adopt_client))
-    # The clock sync option is written by the panel's service and applied in
-    # place by the listener; it never needs a reload of the running entry.
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    await coordinator.async_config_entry_first_refresh()
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    # Pick up front-end edits on a reload: this only does work when the bundle
-    # hash moved, in which case the panel gets a new URL and the browser refetches
-    # every module. A no-op during normal startup (async_setup already ran).
-    await _async_setup_panel(hass, only_if_changed=True)
-
-    try:
-        await async_track_entry(hass, entry)
-    except Exception:
-        _LOGGER.exception(
-            "Could not start Telegram alerts for entry %s", entry.entry_id
-        )
-
-    return True
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: MarstekConfigEntry) -> bool:
-    """Unload a config entry.
-
-    Platforms are unloaded *before* the coordinator is shut down: a failed
-    platform unload leaves the entities (and the entry) loaded, so the
-    coordinator must keep polling and stay fully usable. Shutting down first
-    would cancel the scheduled and debounced refresh, and no public API can
-    restart them -- the entities would then stay loaded but frozen.
-    """
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        return False
-    # The Repairs issues this entry may have raised must not outlive it: the
-    # registry keeps persistent issues across restarts, and nothing would clear
-    # them once the coordinator is gone.
-    entry.runtime_data.async_clear_issues()
-    await entry.runtime_data.async_shutdown()
-
-    try:
-        await async_untrack_entry(hass, entry)
-    except Exception:
-        _LOGGER.exception("Could not stop Telegram alerts for entry %s", entry.entry_id)
-    return True
