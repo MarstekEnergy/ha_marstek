@@ -200,7 +200,9 @@ async def _ws_settings_set(
         # Validate everything before anything is persisted: a bad chat list
         # or threshold row must not leave a half-saved token or proxy behind,
         # with the panel reporting failure while the restart picks it up.
-        new_proxy = parse_proxy(bot_patch.get("proxy")) if "proxy" in bot_patch else None
+        new_proxy = (
+            parse_proxy(bot_patch.get("proxy")) if "proxy" in bot_patch else None
+        )
         effective_proxy = new_proxy if new_proxy is not None else store.proxy
 
         new_token: str | None = None
@@ -304,8 +306,7 @@ async def _ws_settings_set(
         def _report(t: asyncio.Task[None]) -> None:
             if not t.cancelled() and t.exception() is not None:
                 _LOGGER.error(
-                    "Marstek Telegram settings were saved but applying them "
-                    "failed: %s",
+                    "Marstek Telegram settings were saved but applying them failed: %s",
                     t.exception(),
                 )
 

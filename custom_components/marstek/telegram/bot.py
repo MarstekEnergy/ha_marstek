@@ -330,9 +330,9 @@ class MarstekTelegramBot:
         self._last_unauth[chat_id] = now
         self._unauth_budget.append(now)
         if len(self._last_unauth) > TRACKED_CHAT_LIMIT:
-            oldest = sorted(
-                self._last_unauth, key=lambda key: self._last_unauth[key]
-            )[: len(self._last_unauth) // 2]
+            oldest = sorted(self._last_unauth, key=lambda key: self._last_unauth[key])[
+                : len(self._last_unauth) // 2
+            ]
             for key in oldest:
                 del self._last_unauth[key]
         return True
@@ -476,9 +476,9 @@ class MarstekTelegramBot:
         for key in stale:
             del self._last_send[key]
         if len(self._last_send) > TRACKED_CHAT_LIMIT:
-            oldest = sorted(
-                self._last_send, key=lambda key: self._last_send[key]
-            )[: len(self._last_send) // 2]
+            oldest = sorted(self._last_send, key=lambda key: self._last_send[key])[
+                : len(self._last_send) // 2
+            ]
             for key in oldest:
                 del self._last_send[key]
 

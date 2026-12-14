@@ -212,7 +212,7 @@ def _first_seen(item: Any) -> float:
     """The first_seen timestamp of a raw pending-chat row, 0 when broken."""
     try:
         return float((item or {}).get("first_seen") or 0.0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
 
 
@@ -451,7 +451,7 @@ class SettingsStore:
                 )
             except FileNotFoundError:
                 self._apply_payload(None)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 _LOGGER.warning(
                     "%s: could not read back after a failed write; keeping "
                     "the staged settings in memory",
@@ -549,9 +549,7 @@ class SettingsStore:
         self.stage_chats(chats)
         await self.async_save()
 
-    def stage_device_chats(
-        self, device_id: str, chats: tuple[Chat, ...]
-    ) -> None:
+    def stage_device_chats(self, device_id: str, chats: tuple[Chat, ...]) -> None:
         """Replace the chats bound to one device, leaving other devices alone.
 
         A chat belongs to exactly one device: saving it here moves it off any
@@ -634,9 +632,7 @@ class SettingsStore:
             thresholds=parsed,
         )
 
-    def stage_device(
-        self, device_id: str, patch: dict[str, Any]
-    ) -> DeviceSettings:
+    def stage_device(self, device_id: str, patch: dict[str, Any]) -> DeviceSettings:
         settings = parse_device_patch(self.device(device_id), patch)
         self._data.setdefault("devices", {})[device_id] = {
             "alerts_enabled": settings.alerts_enabled,

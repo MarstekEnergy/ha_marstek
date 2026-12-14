@@ -802,7 +802,9 @@ async def test_cancelled_save_still_reconfigures(hass, monkeypatch) -> None:
     msg = {"id": 1, "type": "marstek/telegram/set", "bot": {"token": "123456:new"}}
     # __wrapped__ skips @async_response's scheduling wrapper, which returns
     # None; the test drives the inner coroutine so it can cancel it.
-    handler = hass.async_create_task(_ws_settings_set.__wrapped__(hass, _Connection(), msg))
+    handler = hass.async_create_task(
+        _ws_settings_set.__wrapped__(hass, _Connection(), msg)
+    )
     await hass.async_add_executor_job(save_started.wait)
     # The client disappears while the write is parked on our event.
     handler.cancel()
@@ -833,7 +835,9 @@ async def test_first_save_creates_storage_dir(hass) -> None:
     assert store.token == "123:first"  # noqa: S105
 
 
-async def test_overlapping_saves_second_survives_first_failure(hass, monkeypatch) -> None:
+async def test_overlapping_saves_second_survives_first_failure(
+    hass, monkeypatch
+) -> None:
     """A failed first save must not wipe a second save that waited on the lock."""
     import asyncio
     import json as json_mod
@@ -897,14 +901,18 @@ async def test_overlapping_saves_second_survives_first_failure(hass, monkeypatch
         "alerts": {"thresholds": [40]},
     }
 
-    handler_a = hass.async_create_task(_ws_settings_set.__wrapped__(hass, conn_a, msg_a))
+    handler_a = hass.async_create_task(
+        _ws_settings_set.__wrapped__(hass, conn_a, msg_a)
+    )
     # Wait until A holds the lock inside the hung write.
     for _ in range(200):
         if calls:
             break
         await asyncio.sleep(0.01)
     assert calls, "first save never reached the writer"
-    handler_b = hass.async_create_task(_ws_settings_set.__wrapped__(hass, conn_b, msg_b))
+    handler_b = hass.async_create_task(
+        _ws_settings_set.__wrapped__(hass, conn_b, msg_b)
+    )
     await asyncio.sleep(0.05)
     fail_gate.set()
 
@@ -941,9 +949,9 @@ async def test_pending_chats_are_capped_and_expire(hass) -> None:
     assert MAX_PENDING_CHATS + 10 in ids
 
     # A row older than the TTL is purged by the next note, not resurrected.
-    store._data["pending_chats"][str(MAX_PENDING_CHATS + 10)][
-        "first_seen"
-    ] = time_mod.time() - (PENDING_CHAT_TTL_DAYS + 1) * 86400
+    store._data["pending_chats"][str(MAX_PENDING_CHATS + 10)]["first_seen"] = (
+        time_mod.time() - (PENDING_CHAT_TTL_DAYS + 1) * 86400
+    )
     await store.async_note_chat(9999, "newcomer")
 
     ids = {chat.id for chat in store.pending_chats}
