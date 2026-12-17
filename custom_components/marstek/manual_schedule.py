@@ -17,15 +17,17 @@ same wipe instead of overwriting the table.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from aiomarstek import MarstekDeviceStatus, MarstekManualSlot
+from aiomarstek import MarstekDeviceStatus, MarstekManualSlot, MarstekSetError
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .helpers import describe_exchange_error
 from .service_schema import is_spare_slot, is_tombstone, slot_key
 
 if TYPE_CHECKING:
@@ -122,13 +124,21 @@ class ManualSchedule:
         get_data: Callable[[], MarstekDeviceStatus | None],
         get_pending: Callable[[], tuple[MarstekManualSlot, ...] | None],
         get_device_ip: Callable[[], str],
+        write_slots: Callable[
+            [tuple[MarstekManualSlot, ...], tuple[MarstekManualSlot, ...]],
+            Awaitable[bool],
+        ],
     ) -> None:
         """Bind the cache to one device and the coordinator that polls it."""
+        self._hass = hass
         self._get_data = get_data
         # The write pipeline holds the schedule a just-acknowledged write asked
         # for; the cache only borrows it while it leads the readback.
         self._get_pending = get_pending
         self._get_device_ip = get_device_ip
+        # The coordinator owns the write queue; this module only asks it to
+        # rewrite the rows after a UPS wipe.
+        self._write_slots = write_slots
         self._store: Store[dict[str, Any]] = Store(
             hass,
             MANUAL_SCHEDULE_STORE_VERSION,
@@ -141,9 +151,10 @@ class ManualSchedule:
         # switch writes the enabled rows back.
         self._disabled_by_ups = False
         # Rows a Manual readback reported disabled while the stored table says
-        # they are active; the coordinator rewrites them once (see
-        # ``take_repair_request``).
+        # they are active; the poll hands them to :meth:`schedule_repair` once
+        # (see ``take_repair_request``).
         self._repair_slots: tuple[MarstekManualSlot, ...] | None = None
+        self._repair_task: asyncio.Task[None] | None = None
 
     async def async_load(self) -> None:
         """Restore the persisted schedule before the first poll."""
@@ -298,6 +309,45 @@ class ManualSchedule:
         slots = self._repair_slots
         self._repair_slots = None
         return slots
+
+    def schedule_repair(self, slots: tuple[MarstekManualSlot, ...]) -> None:
+        """Rewrite the given rows in the background, once at a time.
+
+        Runs outside the poll that noticed the wipe: a write refreshes the
+        coordinator, so awaiting it inside that poll would deadlock the refresh
+        this cycle belongs to.
+        """
+        if self._repair_task is not None and not self._repair_task.done():
+            return
+        self._repair_task = self._hass.async_create_background_task(
+            self._async_write_repair(slots),
+            f"Marstek manual repair {self._get_device_ip()}",
+        )
+
+    async def _async_write_repair(self, slots: tuple[MarstekManualSlot, ...]) -> None:
+        """Write the enabled rows back once (the next poll sees them restored)."""
+        # The pending table is what the panel shows while the readback catches
+        # up; it must keep the rows the user switched off too.
+        table = self.slots or slots
+        try:
+            await self._write_slots(slots, table)
+        except (MarstekSetError, RuntimeError, OSError) as err:
+            # A shut-down queue or an unreachable device: keep the flag so the
+            # next Manual switch (or restart) writes the rows again.
+            _LOGGER.warning(
+                "Could not restore the Manual schedule of %s: %s",
+                self._get_device_ip(),
+                describe_exchange_error(err),
+            )
+        finally:
+            self._repair_task = None
+
+    def cancel_repair(self) -> None:
+        """Cancel a pending repair when the entry unloads."""
+        task = self._repair_task
+        self._repair_task = None
+        if task is not None:
+            task.cancel()
 
     @property
     def disabled_by_ups(self) -> bool:

@@ -30,6 +30,22 @@ _LOGGER = logging.getLogger(__name__)
 FAST_DISCOVERY_TIMEOUT = 3.0
 
 
+def describe_exchange_error(err: Exception) -> str:
+    """Return a short, user-facing cause for a failed device exchange.
+
+    The exception text itself stays out of the message (it can carry socket
+    details), but the class tells a silent device from a network error or a
+    reply that was not a Marstek response.
+    """
+    if isinstance(err, TimeoutError):
+        return "no response"
+    if isinstance(err, OSError):
+        return "network error"
+    if isinstance(err, TypeError):
+        return "invalid response"
+    return type(err).__name__
+
+
 async def async_find_device_ip(
     udp_client: MarstekUDPClient,
     unique_id: str | None,

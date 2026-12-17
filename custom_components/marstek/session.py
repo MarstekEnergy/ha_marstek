@@ -100,6 +100,22 @@ class DeviceSession:
         """Record an exchange that did not run through :meth:`request`."""
         self.last_exchange_at = monotonic()
 
+    def polling_paused(self) -> bool:
+        """Return whether the client holds polls for an in-flight write.
+
+        The library raises ``MarstekNoResponse`` for a skipped poll, the same
+        exception it uses for a silent device. A skipped poll sent no request,
+        so it says nothing about reachability and must not be counted as
+        silence.
+        """
+        checker = getattr(self.client, "is_polling_paused", None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker(self.device_ip))
+        except Exception:  # noqa: BLE001 - a guard must never break a poll
+            return False
+
     def adopt(self, client: MarstekUDPClient) -> None:
         """Use ``client`` for the following exchanges."""
         self.client = client
